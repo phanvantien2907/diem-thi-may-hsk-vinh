@@ -7,6 +7,7 @@ import {
   normalizeOCRDateToISO,
   processOCRWebSocketFrame,
   requestGuestOrUserWsTicket,
+  syncOCRJobOnWebSocketOpen,
   uploadOCRDocumentFile,
   inferGenderFromOCR,
   matchWardByName,
@@ -319,4 +320,128 @@ test("processOCRWebSocketFrame gracefully falls back to default error message if
     "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công."
   );
   assert.equal(failedErrMsg, "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công.");
+});
+
+test("uploadOCRDocumentFile supports .jpg, uppercase .JPG, and guarantees .jpg filename on Blob", async () => {
+  const uploadedFiles: Array<{ name: string; type: string }> = [];
+
+  const mockFetch: typeof fetch = async (_input, init) => {
+    const form = init?.body as FormData;
+    const entry = form.get("file");
+    assert.ok(entry instanceof File);
+    uploadedFiles.push({ name: entry.name, type: entry.type });
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: { task_id: `task-${uploadedFiles.length}`, status: "QUEUED" },
+      }),
+      { status: 202, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  // 1. Uppercase .JPG file
+  await uploadOCRDocumentFile(
+    "http://localhost:8080",
+    new File([new Uint8Array([0xff, 0xd8, 0xff])], "CCCD_MAT_TRUOC.JPG", {
+      type: "image/jpeg",
+    }),
+    "jwt-token",
+    mockFetch,
+    "front"
+  );
+
+  // 2. .jpg file with empty MIME reported by browser/OS
+  await uploadOCRDocumentFile(
+    "http://localhost:8080",
+    new File([new Uint8Array([0xff, 0xd8, 0xff])], "cccd.jpg", { type: "" }),
+    "jwt-token",
+    mockFetch,
+    "front"
+  );
+
+  // 3. Raw Blob (e.g. canvas compressed) without filename -> gets upload.jpg
+  await uploadOCRDocumentFile(
+    "http://localhost:8080",
+    new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" }),
+    "jwt-token",
+    mockFetch,
+    "back"
+  );
+
+  assert.deepEqual(
+    uploadedFiles.map((f) => f.name),
+    ["CCCD_MAT_TRUOC.JPG", "cccd.jpg", "upload.jpg"]
+  );
+});
+
+test("syncOCRJobOnWebSocketOpen (H-06b) immediately queries /cccd/jobs/:id on reconnect and recovers completed result", async () => {
+  const store = new OCRScannerStore();
+  store.setState({
+    task_id: "task-reconnect-1",
+    status: "PROCESSING",
+    progress: 50,
+    data: null,
+    error: null,
+  });
+
+  let fetchCalls = 0;
+  let completedTaskId = "";
+  let completedName = "";
+
+  const mockFetch: typeof fetch = async (input) => {
+    fetchCalls += 1;
+    assert.equal(
+      String(input),
+      "https://api.example.com/api/v1/cccd/jobs/task-reconnect-1"
+    );
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          event: "ocr_completed",
+          task_id: "task-reconnect-1",
+          status: "COMPLETED",
+          data: {
+            id_number: "040099000123",
+            full_name: "NGUYEN VAN RECONNECT",
+            dob: "15/08/1999",
+            gender: "Nam",
+          },
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  // Initial connect (wasReconnect = false) should not fire extra job GET
+  const initialOutcome = await syncOCRJobOnWebSocketOpen(false, {
+    taskId: "task-reconnect-1",
+    apiBaseUrl: "https://api.example.com",
+    token: "jwt-token",
+    fetchImpl: mockFetch,
+    store,
+  });
+  assert.equal(initialOutcome, "skipped");
+  assert.equal(fetchCalls, 0);
+
+  // Reconnect after transient drop (wasReconnect = true) recovers result immediately
+  const reconnectOutcome = await syncOCRJobOnWebSocketOpen(true, {
+    taskId: "task-reconnect-1",
+    apiBaseUrl: "https://api.example.com",
+    token: "jwt-token",
+    fetchImpl: mockFetch,
+    store,
+    isTaskActive: (id) => id === "task-reconnect-1",
+    onCompleted: (data, taskId) => {
+      completedTaskId = taskId;
+      completedName = data.full_name;
+    },
+  });
+
+  assert.equal(reconnectOutcome, "completed");
+  assert.equal(fetchCalls, 1);
+  assert.equal(completedTaskId, "task-reconnect-1");
+  assert.equal(completedName, "NGUYEN VAN RECONNECT");
+  assert.equal(store.getSnapshot().status, "COMPLETED");
+  assert.equal(store.getSnapshot().progress, 100);
 });

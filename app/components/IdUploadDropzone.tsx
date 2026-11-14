@@ -4,6 +4,7 @@ import {
   uploadOCRDocumentFile,
   type OCRStatus,
 } from "~/hooks/useOCRScanner";
+import { IMAGE_ACCEPT_JPG_PNG, isAcceptedImageFile } from "~/lib/imageFile";
 import { cn } from "~/lib/utils";
 
 export interface IdUploadDropzoneProps {
@@ -30,7 +31,6 @@ export interface IdUploadDropzoneProps {
 }
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
-const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/jpg", "image/png"]);
 
 export const IdUploadDropzone = React.memo(function IdUploadDropzone({
   status,
@@ -60,8 +60,8 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
 
   const processSelectedFile = React.useCallback(
     async (file: File) => {
-      if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
-        onError("Định dạng tệp không hợp lệ. Chỉ chấp nhận ảnh .JPG hoặc .PNG.");
+      if (!isAcceptedImageFile(file)) {
+        onError("Định dạng tệp không hợp lệ. Chỉ chấp nhận ảnh .JPG, .JPEG hoặc .PNG.");
         return;
       }
 
@@ -156,7 +156,7 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/jpeg,image/png"
+          accept={IMAGE_ACCEPT_JPG_PNG}
           onChange={handleFileChange}
           className="sr-only"
           disabled={disabled || isScanning}

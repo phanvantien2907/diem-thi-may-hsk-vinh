@@ -3,10 +3,38 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.10
+> **Phiên bản:** v1.2.13
 > **Cập nhật lần cuối:** 2026-11-14
 
 ## Changelog
+
+### v1.2.13 (2026-11-14)
+- 📡 **H-06b — WebSocket Disconnect Grace Period & Auto-Recovery (`WS_DISCONNECT_GRACE_MS = 3000`)**:
+  - **Backend (`internal/ws/hub.go`, `internal/config/config.go`, `cmd/api/main.go`):** Khi kết nối WebSocket cuối cùng của thí sinh bị đóng đột ngột (ví dụ rớt mạng 4G 1–2 giây trên điện thoại), `ws.Hub` chờ qua khoảng `disconnectGrace` có thể cấu hình qua `WS_DISCONNECT_GRACE_MS` (mặc định **`3000` ms**; `0` để hủy ngay) rồi mới kiểm tra `UserConnectionCount(userID) == 0` trước khi gọi `CancelUserTasks`. Nếu thí sinh kết nối lại kịp trong cửa sổ grace period, timer hủy bị gỡ bỏ (`RegisterClient`) và tiến trình Gemini OCR đang chạy vẫn tiếp tục bình thường; ngược lại, lệnh đá kết nối cưỡng bức (`DisconnectUser` khi đăng xuất/khóa tài khoản) vẫn thực thi ngay lập tức.
+  - **Frontend (`app/hooks/useOCRScanner.ts`):** Khi WebSocket kết nối lại (`ws.onopen` với `reconnectAttemptsRef > 0`) trong lúc trạng thái cục bộ vẫn là `QUEUED` hoặc `PROCESSING`, hệ thống tự động gọi ngay `syncOCRJobOnWebSocketOpen` $\rightarrow$ `GET /api/v1/cccd/jobs/:id` để khôi phục lập tức kết quả OCR đã hoàn tất trong khoảng thời gian mất kết nối.
+- 🖼️ **Hỗ trợ Toàn diện Định dạng Ảnh `.jpg` / `.JPG` End-to-End (Full-Stack)**:
+  - **Frontend (`app/lib/imageFile.ts`, `IdUploadDropzone.tsx`, `ImageDropzone.tsx`, `cloudinary.ts`, `useOCRScanner.ts`, trang quản lý giao dịch thanh toán):** Chuẩn hóa thuộc tính `<input accept=".jpg,.jpeg,.png,..." />`; kiểm tra đồng thời `file.type` (bao gồm `"image/jpeg"`, `"image/jpg"`, `"image/pjpeg"`, `"image/png"`, và `"image/webp"` khi bật) lẫn phần mở rộng `.jpg`/`.JPG`/`.jpeg`/`.png` không phân biệt hoa/thường (khắc phục lỗi trình duyệt/HĐH báo MIME rỗng `""` hoặc `"application/octet-stream"` đối với tệp `.jpg`); và luôn bảo đảm tên tệp hợp lệ (`.jpg`/`.png`/`.gif`) qua `ensureImageFilename` khi đóng gói `FormData` kể cả với `Blob`.
+  - **Backend (`internal/cccd/handlers/cccd_upload.go`, `internal/cccd/image_preprocess.go`, `internal/cccd/extractor.go`):** Chấp nhận đồng nhất `.jpg`, `.JPG`, `.jpeg`, `.png`, `.gif` (xác thực Magic Bytes 512 byte đầu + `image.DecodeConfig`) và bổ sung `NormalizeImageMimeType` chuẩn hóa mọi biến thể JPEG/JPG (`"image/jpg"`, `"image/pjpeg"`, `".jpg"`, chuỗi rỗng) sang MIME chuẩn **`"image/jpeg"`** trước khi gửi Gemini Vision API.
+
+### v1.2.12 (2026-11-14)
+- 🛡️ **CCCD/CMND OCR Pipeline Bug-Hunt, Concurrency Hardening & Geospatial Precision (`H-01` → `H-10`)**:
+  - **H-01 — Đảm bảo thứ tự sự kiện WebSocket nghiêm ngặt (`QUEUED` → `PROCESSING` → `COMPLETED`/`FAILED`)**: Bổ sung semaphore `queueSlots` trong `WorkerPool.Enqueue` để giữ chỗ hàng đợi, ghi nhận trạng thái và phát `ocr_progress (QUEUED, 10%)` **trước** khi đẩy tác vụ vào `wp.queue`, kết hợp chốt chặn thứ bậc đơn điệu `statusOrderRank` trong `emitEvent`, triệt tiêu hoàn toàn hiện tượng sự kiện `QUEUED (10%)` đến sau `COMPLETED (100%)`.
+  - **H-02 — Chống nhân đôi sự kiện & Chống ghi đè `data: null` qua Redis Pub/Sub (`internal/ws/hub.go`)**: Bổ sung bộ lọc chống trùng lặp cục bộ `recordLocalOCRDispatch` / `wasOCRDispatchedLocally` (cửa sổ 5 giây) trong `SendToUser` và chặn `ListenRedisPubSub` phát lại các sự kiện `ocr_completed` / `ocr_back_completed` có `Data` rỗng hoặc `null` từ kênh `ws:events`.
+  - **H-03 — Cô lập quyền sở hữu tác vụ & Chống chiếm quyền `X-Request-ID` (`service.go`, `ocr_engine.go`)**: Tự động sinh lại `requestID` mới khi phát hiện trùng lặp trong `EnqueueAsync`; kiểm tra chéo `rec.UserID == task.userID` trong `workerLoop`; bắt buộc `userID <= 0 || rec.UserID <= 0 || rec.UserID != userID` trả lỗi từ chối truy cập tại cả `Service.GetJob` và `WorkerPool.GetTaskStatus`.
+  - **H-04 — Không tự suy diễn Giới tính & Loại bỏ trường `StatusInvalid` (`ocr_engine.go`, `pipeline_adapter.go`)**: Xóa bỏ nhánh tự đoán giới tính từ chữ số thứ 4 của CCCD 12 số khi OCR không đọc được mục Giới tính (`Gender`/`Sex` giữ rỗng `""`); bổ sung `validFieldString` trong `PipelineOCREngine.ExtractText` để bỏ qua mọi trường có `Status == StatusInvalid` (như năm sinh cụt `"1999"`), tránh làm hỏng toàn bộ lượt quét.
+  - **H-05 — Bảo mật Khóa Gemini API & Làm sạch thông báo lỗi (`extractor.go`, `ocr_engine.go`, `location/handler.go`)**: Loại bỏ hoàn toàn query param `?key=...` khỏi URL gọi Gemini API (chỉ truyền qua HTTP header `x-goog-api-key`) để ngăn `*url.Error` làm lộ khóa khi timeout; bổ sung `sanitizeWorkerError` chặn mọi URL, API key (`key=`, `AIza`), lỗi mạng/hệ thống rò rỉ trong frame WebSocket `ocr_failed`; chuẩn hóa thông báo lỗi tiếng Việt tại `MergeWard`.
+  - **H-06 — Giới hạn phạm vi `CancelUserTasks`, Hủy tác vụ từ hàng đợi & Xử lý Slow-Client Eviction (`ocr_engine.go`, `service.go`, `hub.go`)**: Chặn sớm `if userID <= 0 { return }` trong `CancelUserTasks`; đăng ký hàm `cancel` ngay từ lúc `Enqueue` để tác vụ đang xếp hàng cũng bị hủy trước khi gọi Gemini nếu người dùng ngắt kết nối; kích hoạt `notifyDisconnectedUsers` khi kết nối cuối cùng của user bị trục xuất do đầy bộ đệm (`Send` buffer full).
+  - **H-07 — Loại trừ cấp Quận/Huyện khỏi ứng viên Xã/Phường `v2` (`address_resolver.go`)**: Sửa `collectWardCandidates` loại trừ phần tử Tỉnh (`parts[n-1]`) và Quận/Huyện (`parts[n-2]` khi $n \ge 3$), ngăn chặn việc nhận nhầm tên Huyện cũ trùng tên Xã mới (ví dụ `"Xóm 2, Xã Khánh Sơn, Huyện Nam Đàn, Tỉnh Nghệ An"` phải ánh xạ `"Xã Khánh Sơn"` $\rightarrow$ `"Xã Thiên Nhẫn"` kèm `is_legacy_address: true`, không bị khớp nhầm vào `"Xã Nam Đàn"`).
+  - **H-08, H-09, H-10 — Bọc `recover()` chống sập Worker, Khóa bảo mật Location/Sync & Tôn trọng Context trên Semaphore**: Bọc `defer recover()` trong `WorkerPool.processTask` và `Service.safeRun`; xóa bản ghi `s.jobs[requestID]` khi hàng đợi đầy; gỡ bỏ route công khai `/api/v1/locations/clear-cache` (chỉ giữ `/api/v1/admin/locations/clear-cache`); giới hạn 512 ký tự/trường và throttle `RefreshResolverDBBindings` (60s) tại `/api/v1/locations/resolve-address`; khóa `syncMu` và kiểm tra ngưỡng tối thiểu (`MinExpectedProvinces = 34`, `MinExpectedSyncedWards = 1000`) kèm tự động fallback về snapshot nhúng khi upstream trả rỗng `[]`; lắng nghe `<-ctx.Done()` khi chờ semaphore `s.sem` ở chế độ `?sync=true`.
+  - **Kiểm chứng định lượng**: 100% PASS trên 8 packages với `go test -race -count=1` (31.56s, 0 data race) và 50 vòng lặp stress test `go test -race -count=50 -shuffle=on ./internal/cccd/worker/ ./internal/ws/...` (34.47s, ~2.250 lượt chạy test).
+
+### v1.2.11 (2026-11-14)
+- 🔒 **Security, Privacy (Nghị định 13/2023/NĐ-CP) & OCR Accuracy Hardening**:
+  - **Patch 1 — Ambiguity-Safe Address Fuzzy Matching (`address_resolver.go`)**: Bổ sung hàm chấm điểm bảo toàn dấu tiếng Việt `CombinedAddressScore` ($0.65 \times \text{normalized} + 0.35 \times \text{diacritic}$) để phân biệt chính xác các đơn vị hành chính chỉ khác dấu thanh/dấu mũ (`"Thanh"` vs `"Thạnh"`). Triển khai **Ambiguity Gate** ($\Delta < 0.05$ giữa 2 ứng viên đứng đầu đạt ngưỡng): tuyệt đối không tự động chọn mù mà trả về `status: "requires_confirmation"` kèm danh sách `candidates: [...]` (`address_resolution_status` & `address_candidates` trong `OCRResultData`) để người dùng chủ động xác nhận trên giao diện.
+  - **Patch 2 — Magic-Byte Upload Validation & Zero-Disk In-Memory Processing**: Kiểm tra 512 byte đầu bằng `http.DetectContentType` kết hợp `image.DecodeConfig` (`image/jpeg`, `image/png`, `image/gif`), chặn đứng mọi file giả mạo phần mở rộng (`.exe`/`.html`/script đổi tên thành `.jpg`) ngay từ HTTP 400. Loại bỏ hoàn toàn việc ghi file tạm ra `/tmp/cccd_uploads`; toàn bộ luồng upload và worker xử lý ảnh `[]byte` thuần túy trong RAM.
+  - **Patch 3 — Cache Key Versioning, O(1) Eviction, 3-Minute TTL & Zero-PII Redis Pub/Sub**: Khóa cache SHA-256 bao gồm đầy đủ `ComputeCacheKey(imageBytes, modelName, promptVersionHash, secondPass)`. Thay thế cơ chế quét tuyến tính O(N) bằng hết hạn lười O(1) + goroutine dọn dẹp nền mỗi 60 giây. Giảm TTL lưu giữ kết quả OCR/job trong RAM xuống tối đa **3 phút** và tự động xóa ngay sau lần đọc hoàn tất đầu tiên (**Single-Read Auto-Purge**). Trên kênh Redis Pub/Sub `cccd:ocr_events`, loại bỏ hoàn toàn PII (`Data: nil`), chỉ phát tín hiệu tiến trình (`task_id`, `status`, `progress`), còn dữ liệu trích xuất chỉ truyền trực tiếp qua kết nối WebSocket định danh của chính người dùng.
+  - **Patch 4 — Subsystem Hardening (WS Cancel, Bounded Sync Reader & Account+IP Rate Limit)**: Tự động hủy ngay lập tức tác vụ Gemini OCR đang chạy khi người dùng ngắt mọi kết nối WebSocket (`Hub.AddOnUserDisconnected` $\rightarrow$ `CancelUserTasks`); giới hạn đọc phản hồi HTTP tối đa 15 MB (`io.LimitReader`) trong `internal/location/sync.go`; áp dụng Rate Limit kép theo cả `account_id` và địa chỉ IP (`RateLimitByAccountAndIP`: 3 req/phút, burst 5) cho `/api/v1/cccd/upload` và `/api/v1/cccd/extract`.
+  - **Patch 5 — Synthetic Test & Documentation Data Audit**: Chuẩn hóa toàn bộ dữ liệu mẫu trong test suite (`*_test.go`) và tài liệu API sang dữ liệu giả lập chuẩn (`123456789`, `001099000001`, `040203000001`, `NGUYỄN VĂN A`, `TRẦN THỊ B`, `LÊ VĂN C`, `阮文A`).
 
 ### v1.2.10 (2026-11-14)
 - 🌍 **Dual-Version Geospatial Cron Synchronization (`GeospatialSyncCron` & Offline Snapshots)**:
@@ -278,7 +306,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
 
 ```json
 {
-  "cccd": "012345678901",
+  "cccd": "001099000001",
   "phone": "0901234567",
   "full_name": "Nguyễn Văn A",
   "email": "nguyenvana@email.com",
@@ -302,7 +330,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
   "data": {
     "account": {
       "id": 1,
-      "username": "012345678901",
+      "username": "001099000001",
       "full_name": "Nguyễn Văn A",
       "email": "nguyenvana@email.com",
       "phone": "0901234567",
@@ -340,7 +368,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
 
 ```json
 {
-  "identifier": "012345678901",
+  "identifier": "001099000001",
   "password": "Abc@1234"
 }
 ```
@@ -556,7 +584,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
   "success": true,
   "data": {
     "id": 1,
-    "username": "012345678901",
+    "username": "001099000001",
     "full_name": "Nguyễn Văn A",
     "email": "nguyenvana@email.com",
     "phone": "0901234567",
@@ -763,7 +791,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
 ```json
 {
   "confirm_account_id": 50,
-  "confirm_identity": "040123456060",
+  "confirm_identity": "040203000001",
   "reason": "Tài khoản trùng lặp theo yêu cầu xác minh",
   "paid_resolution": "block"
 }
@@ -818,7 +846,7 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
 
 ```json
 {
-  "cccd": "034567890123",
+  "cccd": "001099000002",
   "full_name": "Trần Thị B",
   "email": "tranthib@dhv.edu.vn",
   "phone": "0912345678",
@@ -982,9 +1010,9 @@ response dưới dạng `full_name_cn`. Tên field phải dùng đúng snake_cas
 Nếu không gửi field này trong PATCH thì giá trị cũ được giữ nguyên; nếu chưa có
 dữ liệu, response trả về `null`.
 
-Giá trị đúng cần gửi là chuỗi tên tiếng Trung, ví dụ `"full_name_cn": "潘文进"`.
+Giá trị đúng cần gửi là chuỗi tên tiếng Trung, ví dụ `"full_name_cn": "阮文A"`.
 Backend cũng tự loại bỏ một lớp dấu ngoặc kép dư thừa nếu client gửi nhầm
-`"full_name_cn": "\"潘文进\""`, để dữ liệu lưu trong database vẫn là `潘文进`.
+`"full_name_cn": "\"阮文A\""`, để dữ liệu lưu trong database vẫn là `阮文A`.
 
 **Hướng dẫn tích hợp Front-end:** `full_name_cn` phải được gửi dưới dạng chuỗi
 Unicode UTF-8 bình thường. Không gọi `JSON.stringify()` riêng cho giá trị này;
@@ -1012,7 +1040,7 @@ font này ở Front-end.
 ```json
 {
   "doc_type": "cccd",
-  "doc_number": "012345678901",
+  "doc_number": "001099000001",
   "issue_date": "2021-06-15",
   "issue_place": "Cục Cảnh sát QLHC về TTXH",
   "front_image_url": "https://res.cloudinary.com/.../front.jpg",
@@ -1044,7 +1072,7 @@ font này ở Front-end.
     "id": 1,
     "candidate_id": 1,
     "doc_type": "cccd",
-    "doc_number": "012345678901",
+    "doc_number": "001099000001",
     "issue_date": "2021-06-15T00:00:00Z",
     "issue_place": "Cục Cảnh sát QLHC về TTXH",
     "front_image_url": "https://res.cloudinary.com/.../front.jpg",
@@ -1139,7 +1167,7 @@ font này ở Front-end.
       "id": 2,
       "candidate_id": 1,
       "doc_type": "cccd",
-      "doc_number": "012345678901",
+      "doc_number": "001099000001",
       "issue_date": "2021-06-15T00:00:00Z",
       "issue_place": "Cục Cảnh sát QLHC về TTXH",
       "front_image_url": "https://res.cloudinary.com/.../front.jpg",
@@ -1365,7 +1393,7 @@ font này ở Front-end.
 
 API bắt buộc nhận `exam_date=YYYY-MM-DD` để xác định đúng đợt thi; đồng thời nhận các query params `status`, `level` và `search` giống API danh sách. `status` nhận `all` (tất cả, mặc định khi bỏ trống), `pending` (chờ duyệt), `verified` (đã duyệt) hoặc `rejected` (từ chối). Response bắt buộc trả về `Content-Type: application/pdf` và `Content-Disposition` với tên file theo trạng thái và ngày thi.
 
-PDF sử dụng font Noto Serif SC Unicode được nhúng trực tiếp vào file (kiểu serif tương tự Times New Roman, hỗ trợ cả tiếng Việt và chữ Hán), không phụ thuộc font hệ thống hoặc container. Toàn bộ nội dung được truyền dưới dạng UTF-8; các tên tiếng Trung như `潘文进` phải hiển thị đúng.
+PDF sử dụng font Noto Serif SC Unicode được nhúng trực tiếp vào file (kiểu serif tương tự Times New Roman, hỗ trợ cả tiếng Việt và chữ Hán), không phụ thuộc font hệ thống hoặc container. Toàn bộ nội dung được truyền dưới dạng UTF-8; các tên tiếng Trung như `阮文A` phải hiển thị đúng.
 
 Tên file được tạo theo quy tắc: tất cả `ds_thi_sinh_{dd-mm-yyyy}.pdf`; chờ duyệt `ds_ho_so_thi_sinh_cho_duyet_{dd-mm-yyyy}.pdf`; đã duyệt `ds_ho_so_thi_sinh_da_duyet_{dd-mm-yyyy}.pdf`; từ chối `ds_ho_so_thi_sinh_tu_choi_{dd-mm-yyyy}.pdf`.
 
@@ -1502,7 +1530,7 @@ bao gồm cả hồ sơ chưa có giấy tờ mới nhất và các hồ sơ có
 {
   "primary_candidate_id": 10,
   "duplicate_candidate_id": 25,
-  "reason": "Gộp 2 hồ sơ trùng số CCCD 038200001234"
+  "reason": "Gộp 2 hồ sơ trùng số CCCD 001099000001"
 }
 ```
 
@@ -1517,7 +1545,7 @@ bao gồm cả hồ sơ chưa có giấy tờ mới nhất và các hồ sơ có
     "duplicate_account_id": 250,
     "moved_registrations_count": 1,
     "cancelled_registrations_count": 1,
-    "reason": "Gộp 2 hồ sơ trùng số CCCD 038200001234"
+    "reason": "Gộp 2 hồ sơ trùng số CCCD 001099000001"
   },
   "error": null,
   "meta": null
@@ -1549,7 +1577,7 @@ bao gồm cả hồ sơ chưa có giấy tờ mới nhất và các hồ sơ có
       "dob": "2000-05-15T00:00:00Z",
       "gender": "male",
       "nationality": "Việt Nam",
-      "doc_number": "012345678901",
+      "doc_number": "001099000001",
       "doc_type": "cccd",
       "portrait_image_url": "https://..."
     }
@@ -4681,9 +4709,9 @@ transaction PostgreSQL. Không sử dụng Redis.
 
 | | |
 |---|---|
-| **Endpoint** | `POST /api/v1/admin/locations/clear-cache` (Admin)<br>`POST /api/v1/locations/clear-cache` (Công khai / Development) |
-| **Auth** | 🔐 JWT + Admin (với route admin) / 🔓 Public (route dev) |
-| **Use-case** | Xoá toàn bộ cache danh sách tỉnh/thành (`hsk:loc:provinces`), danh sách xã/phường (`hsk:loc:wards:*`), và thông tin giao hàng (`hsk:loc:coverage:*`) trên Redis. Dùng khi cập nhật danh mục địa giới hành chính |
+| **Endpoint** | `POST /api/v1/admin/locations/clear-cache` |
+| **Auth** | 🔐 JWT + Admin |
+| **Use-case** | Xoá toàn bộ cache danh sách tỉnh/thành (`hsk:loc:provinces`), danh sách xã/phường (`hsk:loc:wards:*`), và thông tin giao hàng (`hsk:loc:coverage:*`) trên Redis. Dùng khi cập nhật danh mục địa giới hành chính (Route công khai `/api/v1/locations/clear-cache` đã được gỡ bỏ để chống tấn công làm cạn kiệt cache) |
 
 **Request Body:** Không cần body.
 
@@ -4714,13 +4742,18 @@ transaction PostgreSQL. Không sử dụng Redis.
 
 ```json
 {
-  "address": "Xã Nam Lộc, Huyện Nam Đàn, Nghệ An",
-  "address_province": "Nghệ An",
+  "address": "Xóm 2, Xã Khánh Sơn, Huyện Nam Đàn, Tỉnh Nghệ An",
+  "address_province": "Tỉnh Nghệ An",
   "address_district": "Huyện Nam Đàn",
-  "address_ward": "Xã Nam Lộc",
-  "address_detail": ""
+  "address_ward": "Xã Khánh Sơn",
+  "address_detail": "Xóm 2"
 }
 ```
+
+> **Giới hạn bảo mật & Quy tắc phân tách cấp hành chính (`H-07` & `H-09b`):**
+> - Mỗi trường địa chỉ (`address`, `address_province`, `address_district`, `address_ward`, `address_detail`) có độ dài tối đa **512 ký tự**; nếu vượt quá, API từ chối ngay với `HTTP 400 Bad Request` (`"Địa chỉ đầu vào vượt quá độ dài cho phép"`).
+> - Khi phân tách chuỗi địa chỉ có từ 3 thành phần trở lên (`Thôn/Xóm, Xã/Phường, Quận/Huyện, Tỉnh/Thành phố`), bộ giải mã tự động loại trừ thành phần Tỉnh (`parts[n-1]`) và Quận/Huyện (`parts[n-2]`) khỏi tập ứng viên Xã/Phường `v2`, đảm bảo tên Huyện cũ trùng tên Xã mới (như `"Huyện Nam Đàn"`) không bao giờ che khuất việc ánh xạ Xã cũ (`"Xã Khánh Sơn"` $\rightarrow$ `"Xã Thiên Nhẫn"`).
+> - Thao tác đồng bộ ID từ PostgreSQL (`RefreshResolverDBBindings`) được giới hạn tần suất (throttle) tối đa **1 lần mỗi 60 giây** để bảo vệ cơ sở dữ liệu.
 
 **Response (200 OK):**
 
@@ -4759,7 +4792,7 @@ transaction PostgreSQL. Không sử dụng Redis.
 |---|---|
 | **Endpoint** | `POST /api/v1/admin/locations/sync` |
 | **Auth** | 🔐 JWT + Admin |
-| **Use-case** | Kích hoạt thủ công chu trình đồng bộ địa giới hành chính đa phiên bản (`v1` pre-merger & `v2` post-merger) từ `provinces.open-api.vn` (tự động fallback sang embedded snapshot nếu API ngoài gặp sự cố) và xóa cache Redis |
+| **Use-case** | Kích hoạt thủ công chu trình đồng bộ địa giới hành chính đa phiên bản (`v1` pre-merger & `v2` post-merger) từ `provinces.open-api.vn` (được tuần tự hóa qua `syncMu`, giới hạn đọc `15 MB`, kiểm tra ngưỡng an toàn tối thiểu `MinExpectedProvinces = 34` và `MinExpectedSyncedWards = 1000`; tự động fallback sang embedded snapshot với `"source": "snapshot_fallback"` nếu API ngoài gặp sự cố hoặc trả mảng rỗng `[]`) và xóa cache Redis |
 
 **Request Body:** Không cần body.
 
@@ -6248,19 +6281,29 @@ sequenceDiagram
     FE->>API: (Dự phòng) GET /api/v1/cccd/jobs/:request_id
 ```
 
-- Kết quả tác vụ lưu **trong bộ nhớ** (không ghi DB, không ghi ảnh ra đĩa), tự hết hạn sau **10 phút**.
-- Chỉ **chủ sở hữu** (`account_id` trong JWT) mới tra cứu được tác vụ của mình.
-- **Quyền riêng tư (Nghị định 13/2023):** server chỉ log `request_id`, `error_code`, `decision`, `type_new`, `elapsed_ms` — tuyệt đối không log số giấy tờ, họ tên, ngày sinh, địa chỉ.
+- Kết quả tác vụ và bộ nhớ đệm trích xuất lưu **thuần túy trong RAM** (Zero-Disk: tuyệt đối không ghi ảnh tạm ra `/tmp/cccd_uploads` hay ổ cứng, không ghi DB), tự hết hạn tối đa sau **3 phút** (`3 * time.Minute`) và **tự động xóa ngay sau lần đọc hoàn tất đầu tiên (Single-Read Auto-Purge)** qua bộ dọn dẹp nền (60s ticker) kết hợp hết hạn lười O(1).
+- Khóa bộ nhớ đệm SHA-256 có phân tách phiên bản: `ComputeCacheKey(imageBytes, modelName, promptVersionHash, secondPass)` đảm bảo thay đổi model hoặc prompt sẽ vô hiệu hóa cache cũ ngay lập tức.
+- **Rate Limiting kép (Per-Account & Per-IP):** Các endpoint `/api/v1/cccd/upload` và `/api/v1/cccd/extract` được bảo vệ bởi `RateLimitByAccountAndIP` (tối đa **3 yêu cầu/phút**, burst **5** trên mỗi tài khoản và mỗi IP) nhằm ngăn chặn tấn công vét cạn hạn ngạch Gemini API.
+- **Thứ tự sự kiện WebSocket đơn điệu nghiêm ngặt (`QUEUED` → `PROCESSING` → `COMPLETED`/`FAILED`):** `WorkerPool.Enqueue` giữ chỗ hàng đợi qua `queueSlots` và phát `ocr_progress (QUEUED, 10%)` **trước** khi đẩy tác vụ vào `wp.queue`; đồng thời `emitEvent` kiểm tra thứ bậc `statusOrderRank` và `ws.Hub` chống nhân đôi sự kiện từ Redis Pub/Sub (`recordLocalOCRDispatch`) cũng như chặn các gói tin Redis có `data: null` ghi đè kết quả.
+- **Tự động hủy tác vụ khi ngắt WebSocket quá Grace Period (`H-06b`) hoặc Slow-Client Eviction:** Khi kết nối WebSocket cuối cùng của người dùng đóng (kể cả khi bị trục xuất do đầy bộ đệm `Send` channel), `ws.Hub` chờ `WS_DISCONNECT_GRACE_MS` (mặc định **`3000` ms**; `0` để hủy ngay; riêng `DisconnectUser` cưỡng bức khi đăng xuất hủy tức thì). Nếu người dùng chưa kết nối lại (`UserConnectionCount == 0`) sau khi hết hạn timer, hệ thống mới gọi `CancelUserTasks(userID)` (chỉ tác động lên `userID > 0` của chính người dùng đó) để hủy tác vụ trong hàng đợi hoặc đang gọi Gemini Vision. Khi WebSocket kết nối lại trong lúc FE vẫn hiển thị `QUEUED`/`PROCESSING`, FE tự động gọi `GET /api/v1/cccd/jobs/:id` ngay lập tức để lấy kết quả đã hoàn thành trong thời gian rớt mạng.
+- **Cô lập quyền sở hữu tác vụ & Chống va chạm `X-Request-ID`:** Chỉ **chủ sở hữu** (`userID > 0` và khớp tuyệt đối `rec.UserID == userID`) mới tra cứu được tác vụ tại `GET /api/v1/cccd/jobs/:id` và `GetTaskStatus`; mọi truy vấn với `userID <= 0` đều bị từ chối. Nếu `X-Request-ID` gửi lên bị trùng với tác vụ đang tồn tại, server tự động sinh lại UUID mới để chống ghi đè/đọc trộm kết quả.
+- **Chuẩn hóa định dạng `.jpg` / `.JPG` sang MIME `"image/jpeg"`:** Backend (`ValidateImageMagicBytes`, `ValidateUploadedImageBytes`, `NormalizeImageMimeType`) chấp nhận không phân biệt hoa/thường `.jpg`, `.JPG`, `.jpeg`, `.png`, `.gif` dựa trên kiểm tra Magic Bytes thực tế và luôn chuẩn hóa mọi biến thể JPEG/JPG (`"image/jpg"`, `"image/pjpeg"`, `".jpg"`, MIME rỗng) về `"image/jpeg"` khi gọi Gemini Vision API.
+- **Không tự suy diễn dữ liệu & Loại bỏ trường `invalid`:** Khi thẻ CCCD 12 số hoặc CMND 9 số bị mờ mục Giới tính, hệ thống giữ nguyên chuỗi rỗng `""` (tuyệt đối không tự suy đoán giới tính từ chữ số thứ 4 của mã CCCD 12 số). Các trường bị đánh dấu `Status == "invalid"` (ví dụ ngày sinh chỉ đọc được năm `"1999"`) được tự động lược bỏ qua `validFieldString` để không làm lỗi toàn bộ các trường hợp lệ còn lại.
+- **Quyền riêng tư (Nghị định 13/2023/NĐ-CP) & Bảo mật Khóa AI:**
+  - Khóa `GEMINI_API_KEY` chỉ được truyền qua HTTP header `x-goog-api-key` (không gắn `?key=...` lên URL) để tránh lộ khóa trong `*url.Error` khi timeout.
+  - Mọi thông báo lỗi trong sự kiện `ocr_failed` đều đi qua bộ lọc `sanitizeWorkerError`, ẩn toàn bộ URL nội bộ, khóa bí mật, lỗi mạng/hệ thống và trả về thông điệp tiếng Việt an toàn.
+  - Server chỉ log `request_id`, `error_code`, `decision`, `type_new`, `elapsed_ms` — tuyệt đối không log số giấy tờ, họ tên, ngày sinh, địa chỉ.
+  - Trên kênh Redis Pub/Sub `cccd:ocr_events`, trường `data` luôn bị xóa (`Data: nil`); Redis chỉ phát tín hiệu trạng thái (`task_id`, `status`, `progress`), còn dữ liệu PII chỉ truyền trực tiếp qua kết nối WebSocket định danh của chính người dùng.
 
 ### 19.2. `POST /api/v1/cccd/upload` — Tải ảnh CCCD xử lý bất đồng bộ siêu tốc (< 50ms)
 
-Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh từ máy cục bộ của người dùng, xác thực kích thước và phần mở rộng, lưu tạm thời vào phân vùng an toàn, sinh `task_id` (UUID v4), đẩy vào Go Worker Pool và trả về ngay `202 Accepted`. Tiến trình xử lý (`QUEUED` → `PROCESSING` → `COMPLETED`/`FAILED`) được đẩy thời gian thực qua Redis Pub/Sub và WebSocket Hub.
+Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh (`.jpg`, `.JPG`, `.jpeg`, `.png`, `.gif` — không phân biệt hoa/thường) từ máy cục bộ của người dùng, kiểm tra **Magic Bytes** (512 byte đầu qua `http.DetectContentType` kết hợp `image.DecodeConfig`, chuẩn hóa mọi biến thể JPG/JPEG sang `"image/jpeg"`, chỉ chấp nhận `"image/jpeg"`, `"image/png"`, `"image/gif"`; từ chối ngay với `HTTP 400` nếu tệp thực thi/HTML giả mạo đuôi `.jpg`/`.png`), giữ mảng byte ảnh trong RAM (Zero-Disk), sinh `task_id` (UUID v4), đẩy vào Go Worker Pool và trả về ngay `202 Accepted`. Tiến trình xử lý (`QUEUED` → `PROCESSING` → `COMPLETED`/`FAILED`) được đẩy thời gian thực qua WebSocket Hub (có cơ chế `WS_DISCONNECT_GRACE_MS = 3000` giữ tác vụ khi mạng chập chờn và FE tự động đồng bộ lại qua `GET /api/v1/cccd/jobs/:id` ngay khi WS reconnect).
 
 **Request** — `Content-Type: multipart/form-data`
 
 | Thành phần | Vị trí | Bắt buộc | Mô tả |
 |---|---|---|---|
-| `image` (hoặc `file`) | form-data | ✅ | File ảnh CCCD (.jpg, .jpeg, .png), ≤ 5 MB |
+| `image` (hoặc `file`) | form-data | ✅ | File ảnh CCCD thực sự (`.jpg`, `.JPG`, `.jpeg`, `.png`, `.gif` — xác thực magic bytes `image/jpeg`/`image/png`/`image/gif`), ≤ 5 MB |
 | `side` | form-data / query | ❌ | Mặt thẻ cần quét: `"front"` (mặc định, mặt trước) hoặc `"back"` (mặt sau) |
 
 **Response 202 Accepted** (Phản hồi tức thì < 50ms)
@@ -6290,8 +6333,8 @@ Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh từ máy 
   "side": "front",
   "data": {
     "side": "front",
-    "id_number": "040203012345",
-    "full_name": "NGUYỄN VĂN AN",
+    "id_number": "040203000001",
+    "full_name": "NGUYỄN VĂN A",
     "dob": "15/03/2003",
     "gender": "Nam",
     "sex": "Nam",
@@ -6303,12 +6346,23 @@ Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh từ máy 
     "address_district": "TP. Vinh",
     "address_ward": "P. Hà Huy Tập",
     "address_detail": "Số 12 Lê Lợi",
+    "province_id": 40,
+    "district_id": 412,
+    "ward_id": 16660,
+    "address_resolution_status": "resolved",
+    "address_candidates": [],
     "home_town": "Nghệ An",
     "issue_date": "15/03/2021",
     "expiry_date": "15/03/2028"
   }
 }
 ```
+> **Cơ chế chống nhập nhằng dấu Tiếng Việt (`address_resolution_status = "requires_confirmation"`):**
+> Khi bộ giải địa chỉ (`internal/location/matcher`) phát hiện $\ge 2$ đơn vị hành chính đạt ngưỡng khớp ($\ge 0.80$) nhưng chênh lệch điểm kết hợp bảo toàn dấu (`CombinedAddressScore`) nhỏ hơn `0.05` (ví dụ ảnh mờ dấu giữa `"Xã Bảo Thanh"` và `"Xã Bảo Thạnh"`), hệ thống **không tự động chọn mù** (`ward_id` để trống) mà trả về:
+> - `"address_resolution_status": "requires_confirmation"`
+> - `"address_candidates": [{ "ward_id": 101, "ward_name": "Xã Bảo Thanh", "province_id": 40, "province_name": "Tỉnh Nghệ An", "score": 0.91 }, ...]`
+> Frontend sẽ hiển thị cảnh báo để thí sinh chủ động chọn đúng Xã/Phường trong danh sách gợi ý.
+
 4. Khi hoàn tất mặt sau (`side = "back"`):
 ```json
 {
@@ -6334,7 +6388,7 @@ Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh từ máy 
 
 | Thành phần | Vị trí | Bắt buộc | Mô tả |
 |---|---|---|---|
-| `image` (hoặc `file`) | form-data | ✅ | Ảnh 1 mặt thẻ (JPEG/PNG/GIF), ≤ 5 MB, tối thiểu 640×480 |
+| `image` (hoặc `file`) | form-data | ✅ | Ảnh 1 mặt thẻ (`.jpg`, `.JPG`, `.jpeg`, `.png`, `.gif` — xác thực magic bytes `image/jpeg`/`image/png`/`image/gif`), ≤ 5 MB |
 | `sync` | query | ❌ | `true` để chờ kết quả đồng bộ (chỉ dùng cho debug/kiểm thử; có thể bị cắt bởi WriteTimeout) |
 | `X-Request-ID` | header | ❌ | Mã tác vụ do client tự sinh; nếu bỏ trống server tự sinh 12 ký tự hex |
 
@@ -6407,8 +6461,8 @@ Dùng khi Frontend bị lỡ event WebSocket (mất kết nối, reload trang).
     {
       "type": "new",
       "type_new": "cccd_12_front",
-      "id":   { "value": "040203012345", "prob": 0.97, "status": "ok", "issues": [], "label": "Số CCCD" },
-      "name": { "value": "NGUYỄN VĂN AN", "prob": 0.97, "status": "ok", "issues": [], "label": "Họ và tên" },
+      "id":   { "value": "040203000001", "prob": 0.97, "status": "ok", "issues": [], "label": "Số CCCD" },
+      "name": { "value": "NGUYỄN VĂN A", "prob": 0.97, "status": "ok", "issues": [], "label": "Họ và tên" },
       "dob":  { "value": "15/03/2003", "prob": 0.97, "status": "ok", "issues": [], "label": "Ngày sinh" },
       "sex":  { "value": "Nam", "prob": 0.97, "status": "ok", "issues": [], "label": "Giới tính" },
       "nationality": { "value": "Việt Nam", "...": "..." },
@@ -6480,5 +6534,6 @@ Gửi đích danh (`SendToUser`) tới mọi tab của `account_id` đã gửi �
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model Gemini dùng để trích xuất |
 | `GEMINI_TIMEOUT_S` | `45` | Timeout mỗi lần gọi Gemini (giây). Timeout tổng của 1 tác vụ = `max(60, 2×GEMINI_TIMEOUT_S + 20)` |
 | `CCCD_MAX_CONCURRENCY` | `4` | Số worker nền và số lời gọi Gemini đồng thời tối đa |
+| `WS_DISCONNECT_GRACE_MS` | `3000` | Thời gian chờ (ms) trước khi gọi `CancelUserTasks` khi kết nối WebSocket cuối cùng của user ngắt kết nối (`0` để hủy ngay) |
 
-Ngưỡng ảnh cố định trong `cccd.DefaultConfig()`: tối đa 5 MB, tối thiểu 640×480, resize cạnh dài ≤ 1600px, retry Gemini 2 lần (backoff 1s/2s, 3s/6s khi gặp HTTP 429), bật Pass 2 khi mâu thuẫn.
+Ngưỡng ảnh cố định trong `cccd.DefaultConfig()`: tối đa 5 MB, gỡ bỏ giới hạn độ phân giải tối thiểu (`MinImageWidth: 0`, `MinImageHeight: 0`), resize cạnh dài ≤ 1600px, retry Gemini 2 lần (backoff 1s/2s, 3s/6s khi gặp HTTP 429), bật Pass 2 khi mâu thuẫn.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { buildTicketWebSocketUrl } from "./use-notification-ws.ts";
+import { ensureImageFilename } from "../lib/imageFile.ts";
 
 export type OCRStatus = "IDLE" | "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED";
 
@@ -706,7 +707,7 @@ export async function uploadOCRDocumentFile(
 
   const doUpload = async (): Promise<{ task_id: string; status: OCRStatus }> => {
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file", file, ensureImageFilename(file));
     formData.append("side", side);
 
     const cleanBase = apiBaseUrl.replace(/\/+$/, "");
@@ -862,6 +863,126 @@ export function processOCRWebSocketFrame(
   }
 }
 
+export type OCRPollStepResult =
+  | "inactive"
+  | "settled"
+  | "completed"
+  | "failed"
+  | "pending";
+
+export interface PollOCRJobStatusParams {
+  taskId: string;
+  apiBaseUrl: string;
+  token?: string | null;
+  fetchImpl?: typeof fetch;
+  store: OCRScannerStore;
+  isTaskActive?: (taskId: string) => boolean;
+  onCompleted?: (data: OCRResultData, taskId: string) => void;
+  onFailed?: (errorMessage: string, taskId: string) => void;
+}
+
+/**
+ * Queries `GET /api/v1/cccd/jobs/:id` once to synchronize OCR task status.
+ * Used both by fallback interval polling and immediately on WebSocket reconnect (H-06b).
+ */
+export async function pollOCRJobStatusOnce({
+  taskId,
+  apiBaseUrl,
+  token,
+  fetchImpl,
+  store,
+  isTaskActive,
+  onCompleted,
+  onFailed,
+}: PollOCRJobStatusParams): Promise<OCRPollStepResult> {
+  if (!fetchImpl || !taskId) return "inactive";
+  if (isTaskActive && !isTaskActive(taskId)) return "inactive";
+
+  const currentStatus = store.getSnapshot().status;
+  if (currentStatus === "COMPLETED" || currentStatus === "FAILED") {
+    return "settled";
+  }
+
+  const cleanBase = apiBaseUrl.replace(/\/+$/, "");
+  const endpoint = cleanBase.endsWith("/api/v1")
+    ? `${cleanBase}/cccd/jobs/${encodeURIComponent(taskId)}`
+    : `${cleanBase}/api/v1/cccd/jobs/${encodeURIComponent(taskId)}`;
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    const res = await fetchImpl(endpoint, { method: "GET", headers });
+    if (!res.ok) return "pending";
+    const body = await res.json().catch(() => null);
+    const payload = body?.data;
+    if (!payload) return "pending";
+
+    if (
+      payload.event === "ocr_completed" ||
+      payload.event === "ocr_back_completed" ||
+      payload.status === "COMPLETED"
+    ) {
+      const rawExtracted: OCRResultData | null = payload.data ?? null;
+      console.log("OCR_PAYLOAD_RECEIVED", rawExtracted);
+      const extracted = sanitizeOCRPayload(
+        rawExtracted,
+        payload.event === "ocr_back_completed" || payload.side === "back"
+          ? "back"
+          : "front"
+      );
+      if (extracted) {
+        ocrTaskResultCache.set(taskId, {
+          data: extracted,
+          timestamp: Date.now(),
+        });
+        store.setState({
+          task_id: taskId,
+          status: "COMPLETED",
+          progress: 100,
+          data: extracted,
+          error: null,
+        });
+        onCompleted?.(extracted, taskId);
+        return "completed";
+      }
+      return "pending";
+    }
+
+    if (payload.event === "ocr_failed" || payload.status === "FAILED") {
+      const errMsg =
+        payload.error || "Không thể trích xuất văn bản từ ảnh CMND/CCCD.";
+      store.setState({
+        task_id: taskId,
+        status: "FAILED",
+        progress: 0,
+        error: errMsg,
+      });
+      onFailed?.(errMsg, taskId);
+      return "failed";
+    }
+
+    return "pending";
+  } catch {
+    return "pending";
+  }
+}
+
+/**
+ * Triggers immediate job-status reconciliation when WebSocket reconnects while a scan
+ * is still pending locally (H-06b), recovering results completed during the drop window.
+ */
+export async function syncOCRJobOnWebSocketOpen(
+  wasReconnect: boolean,
+  params: PollOCRJobStatusParams
+): Promise<OCRPollStepResult | "skipped"> {
+  if (!wasReconnect) return "skipped";
+  return pollOCRJobStatusOnce(params);
+}
+
 export function useOCRScanner({
   apiBaseUrl,
   token,
@@ -981,11 +1102,6 @@ export function useOCRScanner({
       stopPolling();
       if (!fetchImpl || !taskId) return;
 
-      const cleanBase = apiBaseUrl.replace(/\/+$/, "");
-      const endpoint = cleanBase.endsWith("/api/v1")
-        ? `${cleanBase}/cccd/jobs/${encodeURIComponent(taskId)}`
-        : `${cleanBase}/api/v1/cccd/jobs/${encodeURIComponent(taskId)}`;
-
       let attempts = 0;
       const maxAttempts = 22; // ~55s total fallback window
 
@@ -1015,59 +1131,23 @@ export function useOCRScanner({
           return;
         }
 
-        try {
-          const headers: Record<string, string> = {
-            Accept: "application/json",
-          };
-          if (token) {
-            headers["Authorization"] = `Bearer ${token}`;
-          }
-          const res = await fetchImpl(endpoint, { method: "GET", headers });
-          if (!res.ok) return;
-          const body = await res.json().catch(() => null);
-          const payload = body?.data;
-          if (!payload) return;
-
-          if (
-            payload.event === "ocr_completed" ||
-            payload.event === "ocr_back_completed" ||
-            payload.status === "COMPLETED"
-          ) {
-            const rawExtracted: OCRResultData | null = payload.data ?? null;
-            console.log("OCR_PAYLOAD_RECEIVED", rawExtracted);
-            const extracted = sanitizeOCRPayload(
-              rawExtracted,
-              payload.event === "ocr_back_completed" || payload.side === "back"
-                ? "back"
-                : "front"
-            );
-            if (extracted) {
-              ocrTaskResultCache.set(taskId, {
-                data: extracted,
-                timestamp: Date.now(),
-              });
-              store.setState({
-                task_id: taskId,
-                status: "COMPLETED",
-                progress: 100,
-                data: extracted,
-                error: null,
-              });
-              handleTaskCompletedOnce(extracted, taskId);
-            }
-          } else if (payload.event === "ocr_failed" || payload.status === "FAILED") {
-            const errMsg =
-              payload.error || "Không thể trích xuất văn bản từ ảnh CMND/CCCD.";
-            store.setState({
-              task_id: taskId,
-              status: "FAILED",
-              progress: 0,
-              error: errMsg,
-            });
-            handleTaskFailedOnce(errMsg, taskId);
-          }
-        } catch {
-          // Ignore transient network errors during background poll; next tick will retry
+        const result = await pollOCRJobStatusOnce({
+          taskId,
+          apiBaseUrl,
+          token,
+          fetchImpl,
+          store,
+          isTaskActive: (id) => activeTaskIdRef.current === id,
+          onCompleted: handleTaskCompletedOnce,
+          onFailed: handleTaskFailedOnce,
+        });
+        if (
+          result === "inactive" ||
+          result === "settled" ||
+          result === "completed" ||
+          result === "failed"
+        ) {
+          stopPolling();
         }
       }, 2500);
     },
@@ -1111,8 +1191,22 @@ export function useOCRScanner({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        const wasReconnect = reconnectAttemptsRef.current > 0;
         store.setState({ is_connected: true });
         reconnectAttemptsRef.current = 0;
+
+        if (wasReconnect && activeTaskIdRef.current) {
+          void syncOCRJobOnWebSocketOpen(true, {
+            taskId: activeTaskIdRef.current,
+            apiBaseUrl,
+            token,
+            fetchImpl,
+            store,
+            isTaskActive: (id) => activeTaskIdRef.current === id,
+            onCompleted: handleTaskCompletedOnce,
+            onFailed: handleTaskFailedOnce,
+          });
+        }
       };
 
       ws.onmessage = (msgEvent: MessageEvent) => {

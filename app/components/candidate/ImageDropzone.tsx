@@ -11,6 +11,7 @@ import * as React from "react";
 import { ImagePlus, X, Loader2, CheckCircle2 } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { validateImageFile } from "~/lib/cloudinary";
+import { IMAGE_ACCEPT_JPG_PNG_WEBP } from "~/lib/imageFile";
 
 interface ImageDropzoneProps {
   /** Label hiển thị phía trên */
@@ -116,7 +117,7 @@ export function ImageDropzone({
         <input
           ref={inputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept={IMAGE_ACCEPT_JPG_PNG_WEBP}
           className="sr-only"
           onChange={handleChange}
           disabled={disabled || uploading}

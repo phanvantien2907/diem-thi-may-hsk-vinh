@@ -7,14 +7,14 @@
  * 3. Trả về URL ảnh đã upload
  */
 import type { CloudinarySignatureDTO } from "~/types/candidate";
+import { isAcceptedImageFile } from "~/lib/imageFile";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
-const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 /** Validate file trước khi upload */
 export function validateImageFile(file: File): string | null {
-  if (!ACCEPTED_TYPES.includes(file.type)) {
-    return "Chỉ chấp nhận ảnh định dạng JPEG, PNG hoặc WebP";
+  if (!isAcceptedImageFile(file, true)) {
+    return "Chỉ chấp nhận ảnh định dạng JPG, JPEG, PNG hoặc WebP";
   }
   if (file.size > MAX_FILE_SIZE) {
     return "Kích thước ảnh không được vượt quá 5MB";

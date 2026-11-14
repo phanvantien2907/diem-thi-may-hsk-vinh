@@ -34,6 +34,7 @@ import {
 import { Label } from "~/components/ui/label";
 import { Textarea } from "~/components/ui/textarea";
 import { validateImageFile, uploadToCloudinary } from "~/lib/cloudinary";
+import { IMAGE_ACCEPT_JPG_PNG_WEBP } from "~/lib/imageFile";
 import { useDebouncedCallback, useThrottledCallback } from "~/hooks/use-debounce";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -846,7 +847,7 @@ function EvidenceImageUploader({
                 Nhấn để chọn ảnh sao kê / biên lai hoặc kéo thả vào đây
               </p>
               <p className="text-[11px] text-muted-foreground">
-                Hỗ trợ JPEG, PNG, WebP (Tối đa 5MB) • Ảnh chỉ được tải lên khi bạn bấm Xác nhận
+                Hỗ trợ JPG, JPEG, PNG, WebP (Tối đa 5MB) • Ảnh chỉ được tải lên khi bạn bấm Xác nhận
               </p>
             </div>
           )}
@@ -856,7 +857,7 @@ function EvidenceImageUploader({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={IMAGE_ACCEPT_JPG_PNG_WEBP}
         className="hidden"
         onChange={(e) => {
           const selected = e.target.files?.[0];
