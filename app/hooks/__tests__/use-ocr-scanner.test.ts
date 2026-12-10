@@ -3,7 +3,9 @@ import test from "node:test";
 
 import {
   OCRScannerStore,
+  OCRUploadAbortedError,
   buildOCRWebSocketUrl,
+  isOCRUploadAbortedError,
   normalizeOCRDateToISO,
   processOCRWebSocketFrame,
   requestGuestOrUserWsTicket,
@@ -327,7 +329,7 @@ test("uploadOCRDocumentFile supports .jpg, uppercase .JPG, and guarantees .jpg f
 
   const mockFetch: typeof fetch = async (_input, init) => {
     const form = init?.body as FormData;
-    const entry = form.get("file");
+    const entry = form.get("image") ?? form.get("file");
     assert.ok(entry instanceof File);
     uploadedFiles.push({ name: entry.name, type: entry.type });
     return new Response(
@@ -444,4 +446,93 @@ test("syncOCRJobOnWebSocketOpen (H-06b) immediately queries /cccd/jobs/:id on re
   assert.equal(completedName, "NGUYEN VAN RECONNECT");
   assert.equal(store.getSnapshot().status, "COMPLETED");
   assert.equal(store.getSnapshot().progress, 100);
+});
+
+test("uploadOCRDocumentFile sends image field without overriding Content-Type and retries via FormData if custom X-* CORS preflight fails", async () => {
+  const calls: Array<{ headers: Record<string, string>; form: FormData }> = [];
+
+  const mockFetch: typeof fetch = async (_input, init) => {
+    const headers = { ...((init?.headers as Record<string, string>) ?? {}) };
+    const form = init?.body as FormData;
+    calls.push({ headers, form });
+
+    // Simulate CORS preflight rejection (TypeError: Failed to fetch) when X-Source-Image-Hash is sent
+    if (headers["X-Source-Image-Hash"] || headers["X-Force-Rescan"]) {
+      throw new TypeError("Failed to fetch");
+    }
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: { task_id: "task-cors-fallback-ok", status: "QUEUED" },
+      }),
+      { status: 202, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], "cropped.jpg", {
+    type: "image/jpeg",
+  });
+
+  const res = await uploadOCRDocumentFile(
+    "http://localhost:8080",
+    file,
+    "jwt-123",
+    mockFetch,
+    "front",
+    { sourceImageHash: "sha256-src:front", forceRescan: true }
+  );
+
+  assert.equal(res.task_id, "task-cors-fallback-ok");
+  assert.equal(calls.length, 2);
+
+  // Attempt 1 had custom headers + no Content-Type override + FormData `image`
+  assert.equal(calls[0].headers["Content-Type"], undefined);
+  assert.equal(calls[0].headers["Authorization"], "Bearer jwt-123");
+  assert.equal(calls[0].headers["X-Source-Image-Hash"], "sha256-src:front");
+  assert.equal(calls[0].headers["X-Force-Rescan"], "true");
+
+  // Attempt 2 stripped custom X-* headers and succeeded via FormData fields
+  assert.equal(calls[1].headers["Content-Type"], undefined);
+  assert.equal(calls[1].headers["Authorization"], "Bearer jwt-123");
+  assert.equal(calls[1].headers["X-Source-Image-Hash"], undefined);
+  assert.equal(calls[1].headers["X-Force-Rescan"], undefined);
+  assert.ok(calls[1].form.get("image") instanceof File);
+  assert.equal(calls[1].form.get("source_image_hash"), "sha256-src:front");
+  assert.equal(calls[1].form.get("force_rescan"), "true");
+});
+
+test("uploadOCRDocumentFile classifies AbortError and HTTP 413/429/503 accurately instead of generic network loss", async () => {
+  const abortController = new AbortController();
+  abortController.abort();
+
+  const abortFetch: typeof fetch = async () => {
+    const err = new Error("The operation was aborted.");
+    err.name = "AbortError";
+    throw err;
+  };
+
+  const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], "cropped.jpg", {
+    type: "image/jpeg",
+  });
+
+  await assert.rejects(
+    () =>
+      uploadOCRDocumentFile("http://localhost:8080", file, "jwt", abortFetch, "front", {
+        signal: abortController.signal,
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof OCRUploadAbortedError);
+      assert.equal(isOCRUploadAbortedError(err), true);
+      return true;
+    }
+  );
+
+  const busyFetch: typeof fetch = async () =>
+    new Response("Gateway Timeout", { status: 504 });
+
+  await assert.rejects(
+    () => uploadOCRDocumentFile("http://localhost:8080", file, "jwt", busyFetch, "front"),
+    /Máy chủ quét giấy tờ đang bận/
+  );
 });

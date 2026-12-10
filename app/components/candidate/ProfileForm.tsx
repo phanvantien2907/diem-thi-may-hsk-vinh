@@ -273,7 +273,7 @@ export const ProfileForm = React.memo(function ProfileForm({
 
             {/* Họ tên tiếng Trung */}
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="full_name_cn">Họ tên tiếng Trung (中文名字)</Label>
+              <Label htmlFor="full_name_cn">Họ tên tiếng Trung</Label>
               <Input
                 id="full_name_cn"
                 placeholder="阮文A"

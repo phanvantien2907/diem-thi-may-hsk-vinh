@@ -22,9 +22,14 @@ import { ContentSkeleton } from "~/components/layout/ContentSkeleton";
 import { NotificationProvider } from "~/components/shared/NotificationProvider";
 import { NotificationBell } from "~/components/shared/NotificationBell";
 import { AdminPiiPinGatewayProvider } from "~/components/dashboard/AdminPiiPinGateway";
-import { requireAdminAuth } from "~/lib/auth.server";
+import { AuthBackGuard } from "~/components/auth/AuthBackGuard";
+import { NO_STORE_HEADERS, requireAdminAuth } from "~/lib/auth.server";
 import { PUBLIC_API_BASE_URL } from "~/lib/env.server";
 import { ActivityIcon, ArrowRightLeftIcon, SearchIcon } from "lucide-react";
+
+export function headers() {
+  return NO_STORE_HEADERS;
+}
 
 // ─── Loader — AdminAuthGuard ──────────────────────────────────────────────────
 export async function loader({ request }: Route.LoaderArgs) {
@@ -63,7 +68,8 @@ export default function AdminLayout() {
   }, []);
 
   return (
-    <NotificationProvider token={token} apiBaseUrl={apiBaseUrl}>
+    <AuthBackGuard requireSession={true}>
+      <NotificationProvider token={token} apiBaseUrl={apiBaseUrl}>
       <AdminPiiPinGatewayProvider initialHasPin={user.has_pii_pin}>
         <SidebarProvider>
         {/* Sidebar quản trị */}
@@ -152,5 +158,6 @@ export default function AdminLayout() {
         </SidebarProvider>
       </AdminPiiPinGatewayProvider>
     </NotificationProvider>
+    </AuthBackGuard>
   );
 }

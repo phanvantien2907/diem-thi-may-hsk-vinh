@@ -1,14 +1,19 @@
 /**
- * Logout Route — /logout
+ * Logout Route — /dang-xuat
  *
  * Flow:
  * 1. Gọi backend POST /api/v1/auth/logout (nếu có token)
- * 2. Xóa session & refresh_token cookies
- * 3. Redirect về /dang-nhap
+ * 2. Xóa session, refresh_token, user_info cookies và đặt cờ logged_out=1
+ * 3. Đính kèm Cache-Control: no-store và redirect về /dang-nhap?logged_out=1
  */
 import { redirect } from "react-router";
 import { API_BASE_URL } from "~/lib/env.server";
+import { buildClearAuthHeaders, NO_STORE_HEADERS } from "~/lib/auth.server";
 import type { Route } from "./+types/dang-xuat";
+
+export function headers() {
+  return NO_STORE_HEADERS;
+}
 
 export async function loader({ request }: Route.LoaderArgs) {
   const cookieHeader = request.headers.get("Cookie") ?? "";
@@ -17,39 +22,25 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   if (token) {
     try {
-      await fetch(
-        `${API_BASE_URL}/api/v1/auth/logout`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
+      await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
     } catch {
       // Bỏ qua lỗi network khi logout
     }
   }
 
-  const headers = new Headers();
-  headers.append(
-    "Set-Cookie",
-    "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-  );
-  headers.append(
-    "Set-Cookie",
-    "refresh_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-  );
-  headers.append(
-    "Set-Cookie",
-    "user_info=; Path=/; Max-Age=0; SameSite=Lax"
-  );
-
+  const clearHeaders = buildClearAuthHeaders({ markLoggedOut: true });
   const url = new URL(request.url);
   const isDeactivated = url.searchParams.get("reason") === "deactivated";
-  const target = isDeactivated ? "/dang-nhap?deactivated=true" : "/dang-nhap";
+  const target = isDeactivated
+    ? "/dang-nhap?deactivated=true&logged_out=1"
+    : "/dang-nhap?logged_out=1";
 
-  return redirect(target, { headers });
+  return redirect(target, { headers: clearHeaders });
 }
 
 export default function LogoutRoute() {

@@ -1,6 +1,6 @@
 import { redirect } from "react-router";
-import { API_BASE_URL } from "./env.server";
-import type { UserProfile, JwtPayload } from "~/types/auth";
+import { API_BASE_URL } from "./env.server.ts";
+import type { UserProfile, JwtPayload } from "../types/auth.ts";
 
 /**
  * Giải mã chuỗi JWT Payload an toàn cho môi trường Edge.
@@ -30,12 +30,80 @@ export function decodeJwtPayload(token: string): JwtPayload | null {
 }
 
 /**
- * Lấy token từ header Cookie của request.
+ * Header chuẩn chống trình duyệt lưu cache trang nội bộ (ngăn BFCache / Back button sau khi đăng xuất).
+ */
+export const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0",
+  Pragma: "no-cache",
+  Expires: "0",
+} as const;
+
+/**
+ * Kiểm tra JWT đã hết hạn theo trường `exp` (UNIX seconds) hay chưa.
+ */
+export function isJwtExpired(
+  payload: JwtPayload | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!payload || typeof payload.exp !== "number") return false;
+  return payload.exp * 1000 <= nowMs;
+}
+
+/**
+ * Kiểm tra xem request có mang cookie đánh dấu vừa đăng xuất (`logged_out=1`) hay không.
+ */
+export function isLoggedOutCookie(request: Request): boolean {
+  const cookieHeader = request.headers.get("Cookie") ?? "";
+  return /(?:^|;\s*)logged_out=1(?:;|$)/.test(cookieHeader);
+}
+
+/**
+ * Tạo tập HTTP Headers xóa toàn bộ cookie phiên và đánh dấu trạng thái đã đăng xuất.
+ */
+export function buildClearAuthHeaders(
+  options: { markLoggedOut?: boolean } = {}
+): Headers {
+  const headers = new Headers(NO_STORE_HEADERS);
+  headers.append(
+    "Set-Cookie",
+    "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+  );
+  headers.append(
+    "Set-Cookie",
+    "refresh_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+  );
+  headers.append(
+    "Set-Cookie",
+    "user_info=; Path=/; Max-Age=0; SameSite=Lax"
+  );
+  if (options.markLoggedOut !== false) {
+    headers.append(
+      "Set-Cookie",
+      "logged_out=1; Path=/; Max-Age=86400; SameSite=Lax"
+    );
+  } else {
+    headers.append(
+      "Set-Cookie",
+      "logged_out=; Path=/; Max-Age=0; SameSite=Lax"
+    );
+  }
+  return headers;
+}
+
+/**
+ * Lấy token hợp lệ (chưa hết hạn) từ header Cookie của request.
  */
 export function getTokenFromRequest(request: Request): string | null {
   const cookieHeader = request.headers.get("Cookie") ?? "";
   const match = cookieHeader.match(/(?:^|;\s*)session=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
+  if (!match) return null;
+  const token = decodeURIComponent(match[1]).trim();
+  if (!token) return null;
+  const payload = decodeJwtPayload(token);
+  if (payload && isJwtExpired(payload)) {
+    return null;
+  }
+  return token;
 }
 
 /**

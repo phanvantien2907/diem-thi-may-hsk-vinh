@@ -28,7 +28,11 @@ import type { Route } from "./+types/dang-nhap";
 
 import { loginSchema, type LoginFormValues } from "~/lib/schemas/auth";
 import type { LoginResponseData, ApiErrorResponse } from "~/types/auth";
-import { decodeJwtPayload, getTokenFromRequest } from "~/lib/auth.server";
+import { decodeJwtPayload, getTokenFromRequest, NO_STORE_HEADERS } from "~/lib/auth.server";
+import {
+  clearClientLoggedOut,
+  HSK_LOGGED_OUT_STORAGE_KEY,
+} from "~/components/auth/AuthBackGuard";
 import { toast } from "~/components/ui/toast";
 
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
@@ -46,6 +50,10 @@ export const meta: Route.MetaFunction = () => [
       "Đăng nhập vào hệ thống đăng ký thi HSK máy tính Trường Đại học Vinh.",
   },
 ];
+
+export function headers() {
+  return NO_STORE_HEADERS;
+}
 
 // ─── Loader — Chuyển hướng nếu đã đăng nhập ──────────────────────────────────
 export async function loader({ request }: Route.LoaderArgs) {
@@ -172,6 +180,10 @@ export async function action({ request }: Route.ActionArgs) {
       "Set-Cookie",
       `user_info=${encodeURIComponent(JSON.stringify(basicUser))}; Path=/; SameSite=Lax; Max-Age=${expiresIn}`
     );
+    headers.append(
+      "Set-Cookie",
+      "logged_out=; Path=/; Max-Age=0; SameSite=Lax"
+    );
 
     return data(
       {
@@ -237,9 +249,81 @@ export default function LoginPage() {
     }
   }, [actionData?.error]);
 
+  const logoutToastShownRef = React.useRef(false);
+
+  // Khi vừa đăng xuất về /dang-nhap: khóa hoàn toàn nút Back để không lùi về bất kỳ trang nào trước đó
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const urlParams = new URLSearchParams(window.location.search);
+    const fromLogoutQuery = urlParams.get("logged_out") === "1";
+    let fromLogoutStorage = false;
+    try {
+      fromLogoutStorage =
+        window.sessionStorage.getItem(HSK_LOGGED_OUT_STORAGE_KEY) === "1";
+    } catch {
+      // Ignore storage errors
+    }
+    const fromLogoutCookie = /(?:^|;\s*)logged_out=1(?:;|$)/.test(
+      document.cookie
+    );
+
+    if (!fromLogoutQuery && !fromLogoutStorage && !fromLogoutCookie) {
+      return;
+    }
+
+    try {
+      window.sessionStorage.setItem(HSK_LOGGED_OUT_STORAGE_KEY, "1");
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (fromLogoutQuery && !logoutToastShownRef.current) {
+      logoutToastShownRef.current = true;
+      if (urlParams.get("deactivated") !== "true") {
+        toast.add({
+          type: "success",
+          title: "Đã đăng xuất thành công",
+          description: "Hẹn gặp lại bạn!",
+          timeout: 3500,
+        });
+      }
+      urlParams.delete("logged_out");
+      const nextSearch = urlParams.toString();
+      const cleanUrl = `/dang-nhap${nextSearch ? `?${nextSearch}` : ""}`;
+      window.history.replaceState({ hskAuthLock: true }, "", cleanUrl);
+    } else {
+      window.history.replaceState(
+        { hskAuthLock: true },
+        "",
+        window.location.pathname + window.location.search
+      );
+    }
+
+    // Đẩy thêm một bản ghi neo tại /dang-nhap để nuốt mọi thao tác nhấn Back
+    window.history.pushState(
+      { hskAuthLock: true },
+      "",
+      window.location.pathname + window.location.search
+    );
+
+    const handleLockedPopState = () => {
+      window.history.pushState(
+        { hskAuthLock: true },
+        "",
+        window.location.pathname + window.location.search
+      );
+    };
+
+    window.addEventListener("popstate", handleLockedPopState);
+    return () => {
+      window.removeEventListener("popstate", handleLockedPopState);
+    };
+  }, []);
+
   // Toast khi đăng nhập thành công & chuyển hướng ngay lập tức
   React.useEffect(() => {
     if (actionData?.success) {
+      clearClientLoggedOut();
       toast.add({
         type: "success",
         title: "Đăng nhập thành công!",

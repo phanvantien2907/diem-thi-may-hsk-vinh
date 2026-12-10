@@ -499,6 +499,61 @@ const ocrInflightFileUploads = new Map<
   string,
   Promise<{ task_id: string; status: OCRStatus }>
 >();
+const ocrSourceHashBuffer = new Map<
+  string,
+  { data: OCRResultData; timestamp: number }
+>();
+
+/**
+ * Computes a fast SHA-256 fingerprint of the uncropped original file bytes + card side
+ * (`${sha256Hex}:${side}`) so subsequent re-crops of the same card resolve from buffer in < 5ms.
+ */
+export async function computeSourceImageHash(
+  file: File | Blob,
+  side: "front" | "back" = "front"
+): Promise<string> {
+  try {
+    if (
+      typeof crypto !== "undefined" &&
+      crypto.subtle &&
+      typeof file.arrayBuffer === "function"
+    ) {
+      const buf = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest("SHA-256", buf);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      return `${hex}:${side}`;
+    }
+  } catch {
+    // Fall back to deterministic metadata fingerprint when SubtleCrypto is unavailable
+  }
+  return `meta:${getOCRFileFingerprint(file, side)}`;
+}
+
+export function getBufferedOCRBySourceHash(sourceHash?: string | null): OCRResultData | null {
+  if (!sourceHash) return null;
+  const entry = ocrSourceHashBuffer.get(sourceHash);
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp > OCR_CLIENT_CACHE_TTL_MS) {
+    ocrSourceHashBuffer.delete(sourceHash);
+    return null;
+  }
+  return entry.data;
+}
+
+export function setBufferedOCRBySourceHash(
+  sourceHash: string | null | undefined,
+  data: OCRResultData
+): void {
+  if (!sourceHash) return;
+  ocrSourceHashBuffer.set(sourceHash, { data, timestamp: Date.now() });
+}
+
+export function clearBufferedOCRBySourceHash(sourceHash?: string | null): void {
+  if (!sourceHash) return;
+  ocrSourceHashBuffer.delete(sourceHash);
+}
 
 export function getOCRFileFingerprint(
   file: File | Blob,
@@ -670,6 +725,46 @@ export function buildOCRWebSocketUrl(
   return `${wsBase}/ws${query}`;
 }
 
+export interface UploadOCROptions {
+  sourceImageHash?: string;
+  forceRescan?: boolean;
+  signal?: AbortSignal;
+}
+
+export class OCRUploadAbortedError extends Error {
+  constructor(message = "Đã hủy tải ảnh CMND/CCCD.") {
+    super(message);
+    this.name = "OCRUploadAbortedError";
+  }
+}
+
+export function isOCRUploadAbortedError(err: unknown): err is OCRUploadAbortedError {
+  if (err instanceof OCRUploadAbortedError) return true;
+  if (err && typeof err === "object" && "name" in err) {
+    const name = String((err as { name?: unknown }).name);
+    return name === "OCRUploadAbortedError" || name === "AbortError";
+  }
+  return false;
+}
+
+function classifyOCRUploadHttpFailure(status: number, serverMessage?: string | null): string {
+  const trimmed = typeof serverMessage === "string" ? serverMessage.trim() : "";
+  if (trimmed) return trimmed;
+  if (status === 401 || status === 403) {
+    return "Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.";
+  }
+  if (status === 413) {
+    return "Kích thước ảnh vượt quá giới hạn tối đa (5MB).";
+  }
+  if (status === 429) {
+    return "Thao tác quá nhanh. Vui lòng chờ vài giây rồi thử lại.";
+  }
+  if (status >= 500) {
+    return "Máy chủ quét giấy tờ đang bận hoặc bảo trì. Vui lòng thử lại sau.";
+  }
+  return `Tải ảnh CMND/CCCD lên thất bại (HTTP ${status}).`;
+}
+
 /**
  * Uploads an ID card image (`multipart/form-data`) to `POST /api/v1/cccd/upload`
  * in either Guest Mode (`token = null`) or Authenticated Mode.
@@ -679,12 +774,14 @@ export async function uploadOCRDocumentFile(
   file: File | Blob,
   token?: string | null,
   fetchImpl: typeof fetch = fetch,
-  side: "front" | "back" = "front"
+  side: "front" | "back" = "front",
+  options?: UploadOCROptions
 ): Promise<{ task_id: string; status: OCRStatus }> {
   const isDefaultFetch = fetchImpl === fetch;
+  const forceRescan = Boolean(options?.forceRescan);
   const fingerprint = getOCRFileFingerprint(file, side);
 
-  if (isDefaultFetch) {
+  if (isDefaultFetch && !forceRescan) {
     // 1. Check if identical file already has a completed OCR result cached in memory (saves Gemini API tokens)
     const cachedTask = ocrFileFingerprintToTask.get(fingerprint);
     if (
@@ -705,42 +802,97 @@ export async function uploadOCRDocumentFile(
     }
   }
 
-  const doUpload = async (): Promise<{ task_id: string; status: OCRStatus }> => {
-    const formData = new FormData();
-    formData.append("file", file, ensureImageFilename(file));
-    formData.append("side", side);
+  const buildMultipartBody = (): FormData => {
+    const fd = new FormData();
+    // Primary field `image` matches backend c.FormFile("image") without overriding multipart Content-Type boundary
+    fd.append("image", file, ensureImageFilename(file));
+    fd.append("side", side);
+    if (options?.sourceImageHash) {
+      fd.append("source_image_hash", options.sourceImageHash);
+    }
+    if (forceRescan) {
+      fd.append("force_rescan", "true");
+    }
+    return fd;
+  };
 
+  const doUpload = async (): Promise<{ task_id: string; status: OCRStatus }> => {
     const cleanBase = apiBaseUrl.replace(/\/+$/, "");
     const endpoint = cleanBase.endsWith("/api/v1")
       ? `${cleanBase}/cccd/upload`
       : `${cleanBase}/api/v1/cccd/upload`;
 
-    const headers: Record<string, string> = {};
+    const baseHeaders: Record<string, string> = {};
     if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
+      baseHeaders["Authorization"] = `Bearer ${token}`;
+    }
+
+    const headersWithCustom: Record<string, string> = { ...baseHeaders };
+    let hasCustomHeaders = false;
+    if (options?.sourceImageHash) {
+      headersWithCustom["X-Source-Image-Hash"] = options.sourceImageHash;
+      hasCustomHeaders = true;
+    }
+    if (forceRescan) {
+      headersWithCustom["X-Force-Rescan"] = "true";
+      hasCustomHeaders = true;
     }
 
     let response: Response;
     try {
       response = await fetchImpl(endpoint, {
         method: "POST",
-        headers,
-        body: formData,
+        headers: headersWithCustom,
+        body: buildMultipartBody(),
+        signal: options?.signal,
       });
-    } catch {
-      throw new Error(
-        "Mất kết nối mạng khi tải ảnh CMND/CCCD. Vui lòng kiểm tra kết nối Internet và thử lại."
-      );
+    } catch (err) {
+      if (isOCRUploadAbortedError(err) || options?.signal?.aborted) {
+        throw new OCRUploadAbortedError();
+      }
+
+      // Resilient fallback: if an upstream proxy/CORS preflight rejects custom X-* headers (TypeError),
+      // retry once without custom X-* headers so FormData fields (`source_image_hash`, `force_rescan`) still reach Go.
+      if (hasCustomHeaders) {
+        try {
+          response = await fetchImpl(endpoint, {
+            method: "POST",
+            headers: baseHeaders,
+            body: buildMultipartBody(),
+            signal: options?.signal,
+          });
+        } catch (retryErr) {
+          if (isOCRUploadAbortedError(retryErr) || options?.signal?.aborted) {
+            throw new OCRUploadAbortedError();
+          }
+          const detail = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          console.error("[OCR Upload Network/CORS Failure]", { endpoint, detail });
+          throw new Error(
+            "Không thể kết nối tới máy chủ xử lý giấy tờ (lỗi mạng hoặc CORS). Vui lòng kiểm tra kết nối và thử lại."
+          );
+        }
+      } else {
+        const detail = err instanceof Error ? err.message : String(err);
+        console.error("[OCR Upload Network/CORS Failure]", { endpoint, detail });
+        throw new Error(
+          "Không thể kết nối tới máy chủ xử lý giấy tờ (lỗi mạng hoặc CORS). Vui lòng kiểm tra kết nối và thử lại."
+        );
+      }
     }
 
     const body = await response.json().catch(() => null);
     if (!response.ok || !body?.success || !body?.data?.task_id) {
-      throw new Error(
-        body?.error ||
-          body?.msg ||
-          body?.message ||
-          "Tải ảnh CMND/CCCD lên thất bại."
-      );
+      const serverMsg =
+        (typeof body?.error === "string" ? body.error : body?.error?.message) ||
+        body?.msg ||
+        body?.message ||
+        null;
+      console.error("[OCR Upload HTTP Failure]", {
+        endpoint,
+        status: response.status,
+        message: serverMsg,
+      });
+      throw new Error(classifyOCRUploadHttpFailure(response.status, serverMsg));
     }
 
     const taskId = String(body.data.task_id);
@@ -1359,11 +1511,31 @@ export function useOCRScanner({
     };
   }, [stopPolling, stopReconnect, stopTimeout]);
 
+  const hydrateFromBuffer = useCallback(
+    (bufferedData: OCRResultData) => {
+      stopPolling();
+      stopTimeout();
+      stopReconnect();
+      const bufferTaskId = "source-buffer-hit";
+      activeTaskIdRef.current = bufferTaskId;
+      store.setState({
+        task_id: bufferTaskId,
+        status: "COMPLETED",
+        progress: 100,
+        data: bufferedData,
+        error: null,
+      });
+      onCompletedRef.current?.(bufferedData, bufferTaskId);
+    },
+    [stopPolling, stopReconnect, stopTimeout, store]
+  );
+
   return {
     ...snapshot,
     startOptimisticScan,
     subscribeTask,
     markFailed,
     resetScanner,
+    hydrateFromBuffer,
   };
 }

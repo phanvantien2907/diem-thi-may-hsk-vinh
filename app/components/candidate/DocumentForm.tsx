@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Loader2,
   Save,
+  Crop,
 } from "lucide-react";
 
 import {
@@ -49,9 +50,23 @@ import {
 } from "~/components/ui/select";
 import { FormCombobox, type ComboboxOption } from "~/components/ui/form-combobox";
 import { ImageDropzone } from "~/components/candidate/ImageDropzone";
+import { ImageCropDialog } from "~/components/candidate/ImageCropDialog";
+import { IMAGE_ACCEPT_JPG_PNG } from "~/lib/imageFile";
+import {
+  evaluateIdCardAspectRatio,
+  readImageDimensions,
+  rotateImageFile90Deg,
+  validateIdCardQuickCheck,
+  validatePortraitQuickCheck,
+  type CropDialogMode,
+} from "~/lib/imageTransform";
 import {
   useOCRScanner,
   uploadOCRDocumentFile,
+  isOCRUploadAbortedError,
+  computeSourceImageHash,
+  getBufferedOCRBySourceHash,
+  setBufferedOCRBySourceHash,
   normalizeOCRDateToISO,
   matchProvinceByName,
   matchWardByName,
@@ -164,6 +179,29 @@ export const DocumentForm = React.memo(function DocumentForm({
   const [isSaving, setIsSaving] = React.useState(false);
   const [submitStage, setSubmitStage] = React.useState<string | undefined>();
   const [submitError, setSubmitError] = React.useState<string | null>(null);
+
+  // Cache file gốc cho cả 3 khung ảnh (Portrait, CCCD Front, CCCD Back) để hỗ trợ "Chỉnh sửa khung hình"
+  const [originalFiles, setOriginalFiles] = React.useState<{
+    portrait_image_url?: File;
+    front_image_url?: File;
+    back_image_url?: File;
+  }>({});
+  const [cropSession, setCropSession] = React.useState<{
+    open: boolean;
+    field: "portrait_image_url" | "front_image_url" | "back_image_url" | null;
+  }>({ open: false, field: null });
+  const [portraitRejectionError, setPortraitRejectionError] =
+    React.useState<string | null>(null);
+
+  // CCCD soft warnings (ảnh dọc / lệch tỉ lệ 1.58:1) và trạng thái xoay 90°
+  const [cccdSoftWarnings, setCccdSoftWarnings] = React.useState<{
+    front_image_url?: string | null;
+    back_image_url?: string | null;
+  }>({});
+  const [rotatingCccd, setRotatingCccd] = React.useState<{
+    front_image_url?: boolean;
+    back_image_url?: boolean;
+  }>({});
 
   // Cloudinary signature cache
   const signatureRef = React.useRef<CloudinarySignatureDTO | null>(null);
@@ -443,8 +481,17 @@ export const DocumentForm = React.memo(function DocumentForm({
     [applyOCRAddressToFields, setValue, watch]
   );
 
+  const sourceHashesRef = React.useRef<{
+    front_image_url?: string;
+    back_image_url?: string;
+  }>({});
+
   const handleOCRCompleted = React.useCallback(
     (ocrData: OCRResultData) => {
+      const frontHash = sourceHashesRef.current.front_image_url;
+      if (frontHash) {
+        setBufferedOCRBySourceHash(frontHash, ocrData);
+      }
       applyOCRDataToDocumentFields(ocrData);
       onOCRDataExtracted?.(ocrData);
       toast.add({
@@ -459,6 +506,10 @@ export const DocumentForm = React.memo(function DocumentForm({
 
   const handleBackOCRCompleted = React.useCallback(
     (ocrData: OCRResultData) => {
+      const backHash = sourceHashesRef.current.back_image_url;
+      if (backHash) {
+        setBufferedOCRBySourceHash(backHash, ocrData);
+      }
       if (ocrData.issue_date) {
         const isoIssueDate = normalizeOCRDateToISO(ocrData.issue_date);
         if (isoIssueDate) {
@@ -506,6 +557,7 @@ export const DocumentForm = React.memo(function DocumentForm({
     startOptimisticScan,
     subscribeTask,
     markFailed,
+    hydrateFromBuffer: hydrateFrontFromBuffer,
   } = useOCRScanner({
     apiBaseUrl,
     token,
@@ -525,6 +577,7 @@ export const DocumentForm = React.memo(function DocumentForm({
     startOptimisticScan: startBackOptimisticScan,
     subscribeTask: subscribeBackTask,
     markFailed: markBackFailed,
+    hydrateFromBuffer: hydrateBackFromBuffer,
   } = useOCRScanner({
     apiBaseUrl,
     token,
@@ -542,6 +595,23 @@ export const DocumentForm = React.memo(function DocumentForm({
     ocrStatus === "QUEUED" || ocrStatus === "PROCESSING";
   const isOcrScanningBack =
     backOcrStatus === "QUEUED" || backOcrStatus === "PROCESSING";
+
+  const inspectCccdOrientation = React.useCallback(
+    (file: File, field: "front_image_url" | "back_image_url") => {
+      readImageDimensions(file)
+        .then(({ width, height }) => {
+          const res = evaluateIdCardAspectRatio(width, height);
+          setCccdSoftWarnings((prev) => ({
+            ...prev,
+            [field]: res.warningMessage,
+          }));
+        })
+        .catch(() => {
+          setCccdSoftWarnings((prev) => ({ ...prev, [field]: null }));
+        });
+    },
+    []
+  );
 
   // Đồng bộ dữ liệu OCR và file mặt trước từ khung "Quét nhanh" ở đầu trang
   React.useEffect(() => {
@@ -562,7 +632,9 @@ export const DocumentForm = React.memo(function DocumentForm({
       const preview = URL.createObjectURL(file);
       setPreviewUrls((prev) => ({ ...prev, front_image_url: preview }));
       setPendingFiles((prev) => ({ ...prev, front_image_url: file }));
+      setOriginalFiles((prev) => ({ ...prev, front_image_url: file }));
       setValue("front_image_url", preview, { shouldValidate: true });
+      inspectCccdOrientation(file, "front_image_url");
     };
 
     window.addEventListener("hsk:ocr-autofill-document", handleDocAutoFill);
@@ -571,7 +643,7 @@ export const DocumentForm = React.memo(function DocumentForm({
       window.removeEventListener("hsk:ocr-autofill-document", handleDocAutoFill);
       window.removeEventListener("hsk:ocr-front-file", handleFrontFileSync);
     };
-  }, [applyOCRDataToDocumentFields, setValue]);
+  }, [applyOCRDataToDocumentFields, inspectCccdOrientation, setValue]);
 
   const portraitUrl = watch("portrait_image_url");
   const frontUrl = watch("front_image_url");
@@ -624,45 +696,266 @@ export const DocumentForm = React.memo(function DocumentForm({
       .finally(() => setLoadingWards(false));
   }, [selectedProvinceId, apiBaseUrl, document?.province_id, initialWards, provinces, applyPendingWardMatch]);
 
-  // ─── Chọn file cục bộ (chưa gửi lên Cloudinary) ─────────────────────────────
-  function handleFileSelect(
-    file: File,
-    fieldName: "portrait_image_url" | "front_image_url" | "back_image_url"
-  ) {
-    const error = validateImageFile(file);
-    if (error) {
+  async function ensureUploadSignature(): Promise<CloudinarySignatureDTO> {
+    if (signatureRef.current) {
+      return signatureRef.current;
+    }
+    const response = await fetch(
+      `${apiBaseUrl}/api/v1/me/candidate-profile/upload-signature`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!response.ok) {
+      throw new Error("Không thể lấy chữ ký upload lên máy chủ.");
+    }
+    const result = (await response.json()) as { data: CloudinarySignatureDTO };
+    signatureRef.current = result.data;
+    return result.data;
+  }
+
+  async function runPortraitValidationApi(
+    uploadedPortraitUrl: string
+  ): Promise<ValidatePortraitResponseDTO> {
+    if (onValidatePortrait) {
+      return onValidatePortrait(uploadedPortraitUrl);
+    }
+    const valRes = await fetch(
+      `${apiBaseUrl}/api/v1/me/candidate-profile/validate-portrait`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ portrait_image_url: uploadedPortraitUrl }),
+      }
+    );
+    const valJson = await valRes.json().catch(() => null);
+    if (!valRes.ok || !valJson?.data) {
+      throw new Error(
+        valJson?.msg || "Không thể kiểm tra ảnh chân dung qua AI."
+      );
+    }
+    return valJson.data as ValidatePortraitResponseDTO;
+  }
+
+  function clearRejectedCroppedPortraitOnly() {
+    const currentPreview = previewUrlsRef.current.portrait_image_url;
+    if (currentPreview && currentPreview.startsWith("blob:")) {
+      URL.revokeObjectURL(currentPreview);
+    }
+    setPreviewUrls((prev) => {
+      const next = { ...prev };
+      delete next.portrait_image_url;
+      return next;
+    });
+    setPendingFiles((prev) => {
+      const next = { ...prev };
+      delete next.portrait_image_url;
+      return next;
+    });
+    setValue("portrait_image_url", "", { shouldValidate: false });
+    setIsPortraitValidated(false);
+  }
+
+  // ─── Xác nhận ảnh chân dung 3×4 (600×800 px) từ Modal: hiển thị preview + upload Cloudinary + check AI ngay ───
+  async function handlePortraitCropConfirm(croppedFile: File) {
+    setPortraitRejectionError(null);
+    setSubmitError(null);
+    setIsPortraitValidated(false);
+
+    const oldPreview = previewUrlsRef.current.portrait_image_url;
+    if (oldPreview && oldPreview.startsWith("blob:")) {
+      URL.revokeObjectURL(oldPreview);
+    }
+    const localPreview = URL.createObjectURL(croppedFile);
+    setPreviewUrls((prev) => ({ ...prev, portrait_image_url: localPreview }));
+    setValue("portrait_image_url", localPreview, { shouldValidate: true });
+
+    // Nếu đang ở chế độ Khách (chưa tạo hồ sơ / chưa có JWT): giữ file đã cắt sẵn sàng để kiểm định khi nộp
+    if (!token) {
+      setPendingFiles((prev) => ({ ...prev, portrait_image_url: croppedFile }));
       toast.add({
-        type: "error",
-        title: "Lỗi file",
-        description: error,
+        type: "info",
+        title: "Đã cắt ảnh 3×4 (600×800 px)",
+        description:
+          "Ảnh sẽ tự động được tải lên và kiểm định AI ngay khi bạn tạo hồ sơ và lưu giấy tờ.",
       });
       return;
     }
 
-    // Thu hồi blob URL cũ nếu có
-    const currentPreview = previewUrls[fieldName];
+    setUploading((prev) => ({ ...prev, portrait_image_url: true }));
+    setUploadingStage("Đang tải ảnh 3×4 lên Cloudinary...");
+    try {
+      let signature = await ensureUploadSignature();
+      let uploadedPortraitUrl: string;
+      try {
+        uploadedPortraitUrl = await uploadToCloudinary(croppedFile, signature);
+      } catch {
+        // Chữ ký hết hạn -> làm mới 1 lần
+        signatureRef.current = null;
+        signature = await ensureUploadSignature();
+        uploadedPortraitUrl = await uploadToCloudinary(croppedFile, signature);
+      }
+
+      setUploadingStage("AI đang kiểm định ảnh 3×4...");
+      const valData = await runPortraitValidationApi(uploadedPortraitUrl);
+
+      if (!valData.valid) {
+        // Bị từ chối: xóa preview/file đã cắt sai nhưng GIỮ NGUYÊN originalPortraitFile để thí sinh cắt lại ngay
+        clearRejectedCroppedPortraitOnly();
+        const reason =
+          valData.rejection_reason ||
+          (valData.reasons && valData.reasons.length > 0
+            ? `Ảnh chân dung không hợp lệ: ${valData.reasons.join(" ")}`
+            : "Ảnh không đáp ứng tiêu chuẩn thi HSK (phải phông nền trắng, không đeo kính, rõ nét).");
+
+        setPortraitRejectionError(reason);
+        setSubmitError(reason);
+        toast.add({
+          type: "error",
+          title: "Ảnh chân dung chưa đạt chuẩn",
+          description: `${reason} Bạn có thể bấm "Cắt lại ảnh gốc" hoặc "Chọn ảnh khác".`,
+        });
+        return;
+      }
+
+      // Hợp lệ: gắn trực tiếp URL Cloudinary đã đạt chuẩn vào form (không cần upload lại khi bấm Lưu)
+      URL.revokeObjectURL(localPreview);
+      setPreviewUrls((prev) => {
+        const next = { ...prev };
+        delete next.portrait_image_url;
+        return next;
+      });
+      setPendingFiles((prev) => {
+        const next = { ...prev };
+        delete next.portrait_image_url;
+        return next;
+      });
+      setValue("portrait_image_url", uploadedPortraitUrl, {
+        shouldValidate: true,
+        shouldDirty: true,
+        shouldTouch: true,
+      });
+      setIsPortraitValidated(true);
+      toast.add({
+        type: "success",
+        title: "Ảnh chân dung đạt tiêu chuẩn 3×4 cm!",
+        description: "Ảnh đã sẵn sàng để lưu vào hồ sơ dự thi HSK.",
+      });
+    } catch (err) {
+      // Lỗi mạng tạm thời: giữ lại ảnh đã cắt trong pendingFiles để thử lại khi bấm Lưu giấy tờ
+      setPendingFiles((prev) => ({ ...prev, portrait_image_url: croppedFile }));
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Không thể kiểm định ảnh chân dung lúc này.";
+      setPortraitRejectionError(msg);
+      toast.add({
+        type: "error",
+        title: "Lỗi kiểm tra ảnh chân dung",
+        description: msg,
+      });
+    } finally {
+      setUploading((prev) => ({ ...prev, portrait_image_url: false }));
+      setUploadingStage(undefined);
+    }
+  }
+
+  // ─── Xoay ảnh CCCD 90° không cắt xén ────────────────────────────────────────
+  async function handleRotateCccdImage(
+    fieldName: "front_image_url" | "back_image_url"
+  ) {
+    const source =
+      pendingFiles[fieldName] ||
+      previewUrls[fieldName] ||
+      (fieldName === "front_image_url" ? frontUrl : backUrl);
+    if (!source || rotatingCccd[fieldName]) return;
+
+    setRotatingCccd((prev) => ({ ...prev, [fieldName]: true }));
+    try {
+      const { file: rotatedFile, width, height } = await rotateImageFile90Deg(
+        source,
+        fieldName === "front_image_url" ? "cccd_front.jpg" : "cccd_back.jpg"
+      );
+
+      const oldPreview = previewUrlsRef.current[fieldName];
+      if (oldPreview && oldPreview.startsWith("blob:")) {
+        URL.revokeObjectURL(oldPreview);
+      }
+      const nextPreview = URL.createObjectURL(rotatedFile);
+      setPreviewUrls((prev) => ({ ...prev, [fieldName]: nextPreview }));
+      setPendingFiles((prev) => ({ ...prev, [fieldName]: rotatedFile }));
+      setValue(fieldName, nextPreview, {
+        shouldValidate: true,
+        shouldDirty: true,
+      });
+      setCccdSoftWarnings((prev) => ({
+        ...prev,
+        [fieldName]: evaluateIdCardAspectRatio(width, height).warningMessage,
+      }));
+    } catch (err) {
+      toast.add({
+        type: "error",
+        title: "Không thể xoay ảnh",
+        description:
+          err instanceof Error ? err.message : "Vui lòng chọn lại tệp ảnh gốc.",
+      });
+    } finally {
+      setRotatingCccd((prev) => ({ ...prev, [fieldName]: false }));
+    }
+  }
+
+  // ─── Sau khi xác nhận cắt CCCD (Enter / click): gắn preview & kích hoạt OCR (Zero-API fast path nếu đã buffer) ───
+  async function handleCccdCropConfirm(
+    croppedFile: File,
+    fieldName: "front_image_url" | "back_image_url",
+    options?: { forceRescan?: boolean; sourceFileOverride?: File }
+  ) {
+    const currentPreview = previewUrlsRef.current[fieldName];
     if (currentPreview && currentPreview.startsWith("blob:")) {
       URL.revokeObjectURL(currentPreview);
     }
 
-    const preview = URL.createObjectURL(file);
+    const preview = URL.createObjectURL(croppedFile);
     setPreviewUrls((prev) => ({ ...prev, [fieldName]: preview }));
-    setPendingFiles((prev) => ({ ...prev, [fieldName]: file }));
-    setValue(fieldName, preview, { shouldValidate: true });
+    setPendingFiles((prev) => ({ ...prev, [fieldName]: croppedFile }));
+    setValue(fieldName, preview, { shouldValidate: true, shouldDirty: true });
+    inspectCccdOrientation(croppedFile, fieldName);
 
-    if (fieldName === "portrait_image_url") {
-      setIsPortraitValidated(false);
-      setSubmitError(null);
+    const side = fieldName === "front_image_url" ? "front" : "back";
+    const sourceFile = options?.sourceFileOverride ?? originalFiles[fieldName] ?? croppedFile;
+    let sourceHash: string | undefined;
+    try {
+      sourceHash = await computeSourceImageHash(sourceFile, side);
+      sourceHashesRef.current[fieldName] = sourceHash;
+    } catch {
+      sourceHash = undefined;
     }
 
-    // Tự động kích hoạt pipeline WebSocket OCR khi người dùng tải lên "Ảnh mặt trước CCCD"
+    // Zero-API Re-Crop Fast Path: nếu ảnh gốc đã OCR thành công trong bộ đệm RAM và không yêu cầu quét lại AI
+    if (!options?.forceRescan && sourceHash) {
+      const buffered = getBufferedOCRBySourceHash(sourceHash);
+      if (buffered) {
+        if (fieldName === "front_image_url") {
+          hydrateFrontFromBuffer(buffered);
+        } else {
+          hydrateBackFromBuffer(buffered);
+        }
+        return;
+      }
+    }
+
     if (fieldName === "front_image_url") {
       startOptimisticScan();
-      void uploadOCRDocumentFile(apiBaseUrl, file, token || null, fetch, "front")
+      void uploadOCRDocumentFile(apiBaseUrl, croppedFile, token || null, fetch, "front", {
+        sourceImageHash: sourceHash,
+        forceRescan: options?.forceRescan,
+      })
         .then((res) => {
           void subscribeTask(res.task_id);
         })
         .catch((err) => {
+          if (isOCRUploadAbortedError(err)) return;
           const msg =
             err instanceof Error
               ? err.message
@@ -674,28 +967,60 @@ export const DocumentForm = React.memo(function DocumentForm({
             description: msg,
           });
         });
+      return;
     }
 
-    // Tự động kích hoạt pipeline WebSocket OCR khi người dùng tải lên "Ảnh mặt sau CCCD"
-    if (fieldName === "back_image_url") {
-      startBackOptimisticScan();
-      void uploadOCRDocumentFile(apiBaseUrl, file, token || null, fetch, "back")
-        .then((res) => {
-          void subscribeBackTask(res.task_id);
-        })
-        .catch((err) => {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : "Không thể kết nối dịch vụ quét mặt sau CMND/CCCD.";
-          markBackFailed(msg);
-          toast.add({
-            type: "error",
-            title: "Quét mặt sau CMND/CCCD thất bại",
-            description: msg,
-          });
+    startBackOptimisticScan();
+    void uploadOCRDocumentFile(apiBaseUrl, croppedFile, token || null, fetch, "back", {
+      sourceImageHash: sourceHash,
+      forceRescan: options?.forceRescan,
+    })
+      .then((res) => {
+        void subscribeBackTask(res.task_id);
+      })
+      .catch((err) => {
+        if (isOCRUploadAbortedError(err)) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Không thể kết nối dịch vụ quét mặt sau CMND/CCCD.";
+        markBackFailed(msg);
+        toast.add({
+          type: "error",
+          title: "Quét mặt sau CMND/CCCD thất bại",
+          description: msg,
         });
+      });
+  }
+
+  function handleForceRescanCccd(fieldName: "front_image_url" | "back_image_url") {
+    const fileToScan = pendingFiles[fieldName] ?? originalFiles[fieldName];
+    if (!fileToScan) return;
+    void handleCccdCropConfirm(fileToScan, fieldName, { forceRescan: true });
+  }
+
+  // ─── Chọn / thả file cục bộ: chặn gọi API ngay, mở ImageCropDialog trước ────
+  function handleFileSelect(
+    file: File,
+    fieldName: "portrait_image_url" | "front_image_url" | "back_image_url"
+  ) {
+    const quickErr =
+      fieldName === "portrait_image_url"
+        ? validatePortraitQuickCheck(file)
+        : validateIdCardQuickCheck(file);
+
+    if (quickErr) {
+      toast.add({
+        type: "error",
+        title: "Định dạng hoặc dung lượng không hợp lệ",
+        description: quickErr,
+      });
+      return;
     }
+
+    // Lưu ảnh gốc và mở hộp thoại cắt — KHÔNG gọi API upload/OCR cho tới khi nhấn Enter / Xác nhận
+    setOriginalFiles((prev) => ({ ...prev, [fieldName]: file }));
+    setCropSession({ open: true, field: fieldName });
   }
 
   // ─── Xóa ảnh đã chọn ────────────────────────────────────────────────────────
@@ -716,11 +1041,19 @@ export const DocumentForm = React.memo(function DocumentForm({
       delete next[fieldName];
       return next;
     });
+    setOriginalFiles((prev) => {
+      const next = { ...prev };
+      delete next[fieldName];
+      return next;
+    });
     setValue(fieldName, "", { shouldValidate: true });
 
     if (fieldName === "portrait_image_url") {
+      setPortraitRejectionError(null);
       setIsPortraitValidated(false);
       setSubmitError(null);
+    } else {
+      setCccdSoftWarnings((prev) => ({ ...prev, [fieldName]: null }));
     }
   }
 
@@ -808,8 +1141,8 @@ export const DocumentForm = React.memo(function DocumentForm({
             })();
 
         if (!valData.valid) {
-          // Xóa ảnh chân dung và file chờ theo hướng dẫn API docs
-          handleImageClear("portrait_image_url");
+          // Xóa preview/file đã cắt bị từ chối nhưng GIỮ NGUYÊN originalPortraitFile để thí sinh cắt lại ngay
+          clearRejectedCroppedPortraitOnly();
 
           const reason =
             valData.rejection_reason ||
@@ -817,6 +1150,7 @@ export const DocumentForm = React.memo(function DocumentForm({
               ? `Ảnh chân dung không hợp lệ: ${valData.reasons.join(" ")}`
               : "Ảnh không đáp ứng tiêu chuẩn thi HSK (phải phông nền trắng, không đeo kính, rõ nét).");
 
+          setPortraitRejectionError(reason);
           setSubmitError(reason);
           toast.add({
             type: "error",
@@ -847,6 +1181,8 @@ export const DocumentForm = React.memo(function DocumentForm({
       });
       setPendingFiles({});
       setPreviewUrls({});
+      setOriginalFiles({});
+      setPortraitRejectionError(null);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Đã có lỗi xảy ra khi lưu giấy tờ.";
@@ -882,12 +1218,32 @@ export const DocumentForm = React.memo(function DocumentForm({
       {submitError ? (
         <div className="mx-6 mb-5 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive flex items-start gap-3">
           <AlertCircle className="size-4 shrink-0 mt-0.5 text-destructive" />
-          <div className="space-y-1 flex-1">
+          <div className="space-y-2 flex-1 min-w-0">
             <p className="font-semibold text-sm">Ảnh chân dung không đạt yêu cầu kiểm định</p>
             <p className="leading-relaxed text-destructive/90">{submitError}</p>
-            <p className="text-[11px] text-muted-foreground mt-1">
-              Vui lòng xem kỹ ảnh mẫu đạt chuẩn bên dưới, chọn ảnh chân dung khác (nền trắng, không đeo kính) và bấm &quot;Lưu giấy tờ&quot; lại.
-            </p>
+            {originalFiles.portrait_image_url ? (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setCropSession({ open: true, field: "portrait_image_url" })
+                  }
+                  className="rounded-full cursor-pointer h-7 text-xs bg-background text-foreground hover:bg-muted"
+                >
+                  <Crop className="size-3.5 mr-1" />
+                  Chỉnh sửa khung hình
+                </Button>
+                <span className="text-[11px] text-muted-foreground">
+                  hoặc chọn ảnh chân dung mới (nền trắng, không đeo kính) ở khung bên dưới.
+                </span>
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Vui lòng xem kỹ ảnh mẫu đạt chuẩn bên dưới, chọn ảnh chân dung khác (nền trắng, không đeo kính) để hệ thống kiểm tra lại.
+              </p>
+            )}
           </div>
         </div>
       ) : document?.verification_status?.toLowerCase() === "rejected" ? (
@@ -1132,7 +1488,7 @@ export const DocumentForm = React.memo(function DocumentForm({
               Ảnh giấy tờ & chân dung{" "}
               <span className="text-destructive">*</span>
             </p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 items-start">
               <ImageDropzone
                 label="Ảnh chân dung (3×4 cm)"
                 value={previewUrls.portrait_image_url || portraitUrl || undefined}
@@ -1146,8 +1502,15 @@ export const DocumentForm = React.memo(function DocumentForm({
                 uploadingText={uploading.portrait_image_url ? uploadingStage : undefined}
                 isValidated={isPortraitValidated && Boolean(previewUrls.portrait_image_url || portraitUrl)}
                 disabled={disabled || isSaving}
+                accept={IMAGE_ACCEPT_JPG_PNG}
+                validateFile={validatePortraitQuickCheck}
+                canRecrop={Boolean(originalFiles.portrait_image_url)}
+                onRecrop={() =>
+                  setCropSession({ open: true, field: "portrait_image_url" })
+                }
                 error={
                   errors.portrait_image_url?.message ||
+                  portraitRejectionError ||
                   (submitError &&
                   (submitError.toLowerCase().includes("chân dung") ||
                     submitError.toLowerCase().includes("ảnh") ||
@@ -1176,7 +1539,22 @@ export const DocumentForm = React.memo(function DocumentForm({
                 }
                 disabled={disabled || isSaving}
                 error={errors.front_image_url?.message}
-                aspectRatio="landscape"
+                softWarning={cccdSoftWarnings.front_image_url}
+                accept={IMAGE_ACCEPT_JPG_PNG}
+                validateFile={validateIdCardQuickCheck}
+                showIdCardGuideFrame={true}
+                canRecrop={Boolean(originalFiles.front_image_url)}
+                onRecrop={() =>
+                  setCropSession({ open: true, field: "front_image_url" })
+                }
+                onForceRescan={
+                  pendingFiles.front_image_url || originalFiles.front_image_url
+                    ? () => handleForceRescanCccd("front_image_url")
+                    : undefined
+                }
+                onRotate90={() => void handleRotateCccdImage("front_image_url")}
+                isRotating={Boolean(rotatingCccd.front_image_url)}
+                aspectRatio="id_card"
               />
               <ImageDropzone
                 label="Ảnh mặt sau CCCD"
@@ -1195,7 +1573,22 @@ export const DocumentForm = React.memo(function DocumentForm({
                 }
                 disabled={disabled || isSaving}
                 error={errors.back_image_url?.message}
-                aspectRatio="landscape"
+                softWarning={cccdSoftWarnings.back_image_url}
+                accept={IMAGE_ACCEPT_JPG_PNG}
+                validateFile={validateIdCardQuickCheck}
+                showIdCardGuideFrame={true}
+                canRecrop={Boolean(originalFiles.back_image_url)}
+                onRecrop={() =>
+                  setCropSession({ open: true, field: "back_image_url" })
+                }
+                onForceRescan={
+                  pendingFiles.back_image_url || originalFiles.back_image_url
+                    ? () => handleForceRescanCccd("back_image_url")
+                    : undefined
+                }
+                onRotate90={() => void handleRotateCccdImage("back_image_url")}
+                isRotating={Boolean(rotatingCccd.back_image_url)}
+                aspectRatio="id_card"
               />
             </div>
           </div>
@@ -1301,6 +1694,39 @@ export const DocumentForm = React.memo(function DocumentForm({
           </div>
         </form>
       </CardContent>
+
+      {/* Hộp thoại cắt Pre-OCR hợp nhất cho Chân dung 3×4 (0.75) & CCCD Mặt trước/sau (1.586) */}
+      <ImageCropDialog
+        open={cropSession.open}
+        onOpenChange={(nextOpen) =>
+          setCropSession((prev) => ({
+            open: nextOpen,
+            field: nextOpen ? prev.field : null,
+          }))
+        }
+        mode={
+          (cropSession.field === "front_image_url"
+            ? "cccd_front"
+            : cropSession.field === "back_image_url"
+              ? "cccd_back"
+              : "portrait") as CropDialogMode
+        }
+        sourceFile={
+          cropSession.field ? (originalFiles[cropSession.field] ?? null) : null
+        }
+        onConfirm={(croppedFile) => {
+          const activeField = cropSession.field;
+          if (!activeField) return;
+          if (activeField === "portrait_image_url") {
+            void handlePortraitCropConfirm(croppedFile);
+          } else {
+            const sourceFileSnapshot = originalFiles[activeField];
+            void handleCccdCropConfirm(croppedFile, activeField, {
+              sourceFileOverride: sourceFileSnapshot,
+            });
+          }
+        }}
+      />
     </Card>
   );
 });

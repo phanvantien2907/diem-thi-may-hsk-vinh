@@ -9,8 +9,7 @@
  */
 "use client";
 import * as React from "react";
-import { useNavigate } from "react-router";
-import { toast } from "~/components/ui/toast";
+import { markClientLoggedOut } from "~/components/auth/AuthBackGuard";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,7 +19,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "~/components/ui/alert-dialog";
 
 interface LogoutDialogProps {
@@ -29,23 +27,25 @@ interface LogoutDialogProps {
 }
 
 export function LogoutDialog({ open, onOpenChange }: LogoutDialogProps) {
-  const navigate = useNavigate();
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
 
   async function handleLogout() {
     setIsLoggingOut(true);
+    markClientLoggedOut();
     try {
-      await fetch("/dang-xuat", { method: "GET" });
-    } catch {
-      // Bỏ qua lỗi network — vẫn tiến hành đăng xuất client-side
-    } finally {
-      // Hiển thị toast thành công
-      toast.add({
-        type: "success",
-        title: "Đã đăng xuất thành công",
-        description: "Hẹn gặp lại bạn!",
+      await fetch("/dang-xuat", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
       });
-      navigate("/dang-nhap");
+    } catch {
+      // Bỏ qua lỗi network — vẫn tiến hành đăng xuất & khóa điều hướng client-side
+    } finally {
+      if (typeof document !== "undefined") {
+        document.cookie = "user_info=; Path=/; Max-Age=0; SameSite=Lax";
+        document.cookie = "logged_out=1; Path=/; Max-Age=86400; SameSite=Lax";
+      }
+      window.location.replace("/dang-nhap?logged_out=1");
     }
   }
 

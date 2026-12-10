@@ -10,12 +10,17 @@ import { ContentSkeleton } from "~/components/layout/ContentSkeleton";
 import { ProfileRejectionWarningDialog } from "~/components/candidate/ProfileRejectionWarningDialog";
 import { NotificationProvider } from "~/components/shared/NotificationProvider";
 import { NotificationBell } from "~/components/shared/NotificationBell";
+import { AuthBackGuard } from "~/components/auth/AuthBackGuard";
 import { EyeIcon, ShieldCheckIcon } from "lucide-react";
 
-import { getOptionalAuth, requireAuth } from "~/lib/auth.server";
+import { getOptionalAuth, isLoggedOutCookie, NO_STORE_HEADERS, requireAuth } from "~/lib/auth.server";
 import { API_BASE_URL, PUBLIC_API_BASE_URL } from "~/lib/env.server";
 import type { CandidateStatusInfo, CandidateResponseDTO, DocumentResponseDTO } from "~/types/candidate";
 import type { UserProfile } from "~/types/auth";
+
+export function headers() {
+  return NO_STORE_HEADERS;
+}
 
 // ─── Loader — Guest-First on /thong-tin-thi-sinh, AuthGuard on other routes ─
 export async function loader({ request }: Route.LoaderArgs) {
@@ -29,6 +34,9 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   if (isGuestAllowedRoute) {
     const opt = await getOptionalAuth(request);
+    if (!opt.token && isLoggedOutCookie(request)) {
+      throw redirect("/dang-nhap");
+    }
     token = opt.token;
     user = opt.user ?? {
       name: "Khách (Chưa đăng nhập)",
@@ -100,7 +108,13 @@ export async function loader({ request }: Route.LoaderArgs) {
     }
   }
 
-  return { user, token, apiBaseUrl: PUBLIC_API_BASE_URL, candidateStatus };
+  return {
+    user,
+    token,
+    isGuestSession: isGuestAllowedRoute && !token,
+    apiBaseUrl: PUBLIC_API_BASE_URL,
+    candidateStatus,
+  };
 }
 
 // ─── Meta ──────────────────────────────────────────────────────────────────────
@@ -119,7 +133,7 @@ export function HydrateFallback() {
 
 // ─── Layout Component ─────────────────────────────────────────────────────────────
 export default function AppLayout() {
-  const { user, token, apiBaseUrl, candidateStatus } = useLoaderData<typeof loader>();
+  const { user, token, isGuestSession, apiBaseUrl, candidateStatus } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const revalidator = useRevalidator();
   const isNavigating = navigation.state === "loading";
@@ -153,7 +167,8 @@ export default function AppLayout() {
   }, [revalidator]);
 
   return (
-    <NotificationProvider token={token} apiBaseUrl={apiBaseUrl}>
+    <AuthBackGuard requireSession={!isGuestSession}>
+      <NotificationProvider token={token} apiBaseUrl={apiBaseUrl}>
       <SidebarProvider>
         {/* Modal cảnh báo bắt buộc khi hồ sơ thí sinh bị từ chối */}
         {candidateStatus?.isRejected && (
@@ -223,5 +238,6 @@ export default function AppLayout() {
         </SidebarInset>
       </SidebarProvider>
     </NotificationProvider>
+    </AuthBackGuard>
   );
 }

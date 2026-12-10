@@ -24,6 +24,7 @@ import {
   type OCRResultData,
 } from "~/hooks/useOCRScanner";
 import { toast } from "~/components/ui/toast";
+import { clearClientLoggedOut } from "~/components/auth/AuthBackGuard";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Card, CardHeader, CardContent, CardTitle, CardDescription } from "~/components/ui/card";
 import { AlertTriangleIcon } from "lucide-react";
@@ -64,17 +65,17 @@ export async function loader({ request }: Route.LoaderArgs) {
   // Fetch candidate profile without awaiting it (Streaming) — skip if Guest Mode (!token)
   const profilePromise: Promise<CandidateResponseDTO | null> = token
     ? fetch(`${API_BASE_URL}/api/v1/me/candidate-profile`, {
-        headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
+        if (res.ok) return res.json() as Promise<{ data: CandidateResponseDTO }>;
+        return null;
       })
-        .then((res) => {
-          if (res.ok) return res.json() as Promise<{ data: CandidateResponseDTO }>;
-          return null;
-        })
-        .then((result) => result?.data ?? null)
-        .catch((error) => {
-          console.error("[CandidateProfile] Error fetching profile:", error);
-          return null;
-        })
+      .then((result) => result?.data ?? null)
+      .catch((error) => {
+        console.error("[CandidateProfile] Error fetching profile:", error);
+        return null;
+      })
     : Promise.resolve(null);
 
   // Fetch documents only if profile exists (Chained Promise for Streaming)
@@ -343,7 +344,7 @@ function CandidateFormsWrapper({
         if (!regRes.ok) {
           throw new Error(
             getApiErrorMessage(regPayload) ??
-              "Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin."
+            "Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin."
           );
         }
 
@@ -363,8 +364,19 @@ function CandidateFormsWrapper({
         if (loginRes.ok && loginJson?.data?.access_token) {
           currentToken = loginJson.data.access_token;
           setActiveToken(currentToken);
+          clearClientLoggedOut();
           if (typeof document !== "undefined" && typeof window !== "undefined") {
             window.document.cookie = `session=${currentToken}; Path=/; SameSite=Lax; Max-Age=86400`;
+            const guestBasicUser = {
+              username: cccdToRegister,
+              name: data.full_name,
+              full_name: data.full_name,
+              email: data.email,
+              cccd: cccdToRegister,
+              role: "Thí sinh",
+              rawRole: "candidate",
+            };
+            window.document.cookie = `user_info=${encodeURIComponent(JSON.stringify(guestBasicUser))}; Path=/; SameSite=Lax; Max-Age=86400`;
           }
         }
       }
@@ -374,23 +386,23 @@ function CandidateFormsWrapper({
 
       const fields = isNew
         ? {
-            full_name: data.full_name,
-            full_name_cn: data.full_name_cn,
-            dob: data.dob,
-            gender: data.gender,
-            ethnicity: data.ethnicity,
-            religion: data.religion,
-            nationality: data.nationality,
-            chinese_study_years: data.chinese_study_years,
-          }
+          full_name: data.full_name,
+          full_name_cn: data.full_name_cn,
+          dob: data.dob,
+          gender: data.gender,
+          ethnicity: data.ethnicity,
+          religion: data.religion,
+          nationality: data.nationality,
+          chinese_study_years: data.chinese_study_years,
+        }
         : {
-            full_name: data.full_name,
-            full_name_cn: data.full_name_cn,
-            ethnicity: data.ethnicity,
-            religion: data.religion,
-            nationality: data.nationality,
-            chinese_study_years: data.chinese_study_years,
-          };
+          full_name: data.full_name,
+          full_name_cn: data.full_name_cn,
+          ethnicity: data.ethnicity,
+          religion: data.religion,
+          nationality: data.nationality,
+          chinese_study_years: data.chinese_study_years,
+        };
       const body: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(fields)) {
         if (value === "" || value === undefined || (typeof value === "number" && isNaN(value)))
@@ -418,7 +430,7 @@ function CandidateFormsWrapper({
       if (!response.ok) {
         throw new Error(
           getApiErrorMessage(payload) ??
-            "Không thể lưu thông tin. Vui lòng thử lại."
+          "Không thể lưu thông tin. Vui lòng thử lại."
         );
       }
 
@@ -630,40 +642,6 @@ function CandidateFormsWrapper({
           </div>
         </div>
       )}
-
-      {/* ── Primary Call-To-Action: Guest-First CCCD/CMND Scanner ── */}
-      <Card className="border-primary/30 bg-primary/5 shadow-xs">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">
-            Quét nhanh CMND (9 số) / CCCD (12 số) để tự động điền hồ sơ
-          </CardTitle>
-          <CardDescription>
-            Tải ảnh mặt trước CMND/CCCD để hệ thống tự động nhận diện Số định danh, Họ và tên, Ngày sinh và Địa chỉ theo thời gian thực trước khi bấm &ldquo;Tạo hồ sơ&rdquo;.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <IdUploadDropzone
-            status={topOcrStatus}
-            progress={topOcrProgress}
-            error={topOcrError}
-            apiBaseUrl={apiBaseUrl}
-            token={activeToken}
-            disabled={Boolean(isAdminPreview)}
-            onOptimisticStart={startTopOptimisticScan}
-            onTaskCreated={(taskId) => {
-              void subscribeTopTask(taskId);
-            }}
-            onError={markTopFailed}
-            onFileSelected={(file) => {
-              if (typeof window !== "undefined") {
-                window.dispatchEvent(
-                  new CustomEvent("hsk:ocr-front-file", { detail: { file } })
-                );
-              }
-            }}
-          />
-        </CardContent>
-      </Card>
 
       <ProfileForm
         profile={profile}
