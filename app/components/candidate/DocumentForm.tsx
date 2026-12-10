@@ -1219,9 +1219,15 @@ export const DocumentForm = React.memo(function DocumentForm({
         <div className="mx-6 mb-5 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive flex items-start gap-3">
           <AlertCircle className="size-4 shrink-0 mt-0.5 text-destructive" />
           <div className="space-y-2 flex-1 min-w-0">
-            <p className="font-semibold text-sm">Ảnh chân dung không đạt yêu cầu kiểm định</p>
+            {/* Chỉ gắn tiêu đề "ảnh chân dung" khi lỗi đến từ kiểm định AI;
+                lỗi lưu hồ sơ (vd: chưa có hồ sơ thí sinh) phải hiển thị đúng bản chất. */}
+            <p className="font-semibold text-sm">
+              {portraitRejectionError
+                ? "Ảnh chân dung không đạt yêu cầu kiểm định"
+                : "Không thể lưu giấy tờ tùy thân"}
+            </p>
             <p className="leading-relaxed text-destructive/90">{submitError}</p>
-            {originalFiles.portrait_image_url ? (
+            {portraitRejectionError && originalFiles.portrait_image_url ? (
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <Button
                   type="button"
@@ -1239,11 +1245,11 @@ export const DocumentForm = React.memo(function DocumentForm({
                   hoặc chọn ảnh chân dung mới (nền trắng, không đeo kính) ở khung bên dưới.
                 </span>
               </div>
-            ) : (
+            ) : portraitRejectionError ? (
               <p className="text-[11px] text-muted-foreground mt-1">
                 Vui lòng xem kỹ ảnh mẫu đạt chuẩn bên dưới, chọn ảnh chân dung khác (nền trắng, không đeo kính) để hệ thống kiểm tra lại.
               </p>
-            )}
+            ) : null}
           </div>
         </div>
       ) : document?.verification_status?.toLowerCase() === "rejected" ? (

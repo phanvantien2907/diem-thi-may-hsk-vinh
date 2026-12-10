@@ -52,6 +52,8 @@ export interface ExamPeriod {
   session_count: number;
   sessions?: ExamSession[];
   available_actions?: string[];
+  /** Optimistic-locking counter (API §1.8) — gửi lại khi cập nhật. */
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +99,8 @@ export interface ExamSession {
   exam_session_publish_at?: string | null;
   exam_session_check_in_at?: string | null;
   occupancy_rate?: number;
+  /** Optimistic-locking counter (API §1.8) — gửi lại khi cập nhật. */
+  version: number;
 }
 
 /** Ghế thi */

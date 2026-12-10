@@ -121,6 +121,10 @@ export interface AdminCandidateResponseDTO {
   exam_level?: string | null;
   target_exam_level?: string | null;
   created_at?: string;
+  /** Optimistic-locking counter (API §1.8). */
+  version: number;
+  /** Version của account (dùng cho thao tác khóa/mở tài khoản). */
+  account_version?: number;
 }
 
 export interface CandidateMetrics {

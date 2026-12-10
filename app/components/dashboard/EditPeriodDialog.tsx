@@ -1,7 +1,7 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
-import { useFetcher } from "react-router";
+import { useFetcher, useRevalidator } from "react-router";
 import type { ExamPeriod } from "~/types/exam";
 import { getPeriodLockReason } from "~/lib/exam-status";
 import {
@@ -18,6 +18,8 @@ import { Label } from "~/components/ui/label";
 import { Textarea } from "~/components/ui/textarea";
 import { Badge } from "~/components/ui/badge";
 import { toast } from "~/components/ui/toast";
+import { derivePeriodScheduleFromName } from "~/lib/period-schedule";
+import { OptimisticConflictBanner } from "~/components/shared/OptimisticConflictBanner";
 import {
   AlertTriangleIcon,
   CalendarDaysIcon,
@@ -45,7 +47,14 @@ export function EditPeriodDialog({
   onOpenChange,
   onOpenReschedule,
 }: EditPeriodDialogProps) {
-  const fetcher = useFetcher<{ success?: boolean; message?: string; error?: string }>();
+  const fetcher = useFetcher<{
+    success?: boolean;
+    message?: string;
+    error?: string;
+    conflict?: boolean;
+  }>();
+  const revalidator = useRevalidator();
+  const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
   const isDraft = period?.status === "draft";
   const lockReason = getPeriodLockReason(period);
   const isLocked = lockReason !== null;
@@ -54,7 +63,10 @@ export function EditPeriodDialog({
     register,
     handleSubmit,
     reset,
-    formState: { errors },
+    setValue,
+    getValues,
+    watch,
+    formState: { errors, dirtyFields },
   } = useForm<UpdateExamPeriodInput, unknown, UpdateExamPeriodFormValues>({
     resolver: zodResolver(updateExamPeriodSchema),
     defaultValues: {
@@ -69,7 +81,11 @@ export function EditPeriodDialog({
   });
 
   React.useEffect(() => {
-    if (open && period) {
+    if (!open) setConflictMessage(null);
+  }, [open]);
+
+  React.useEffect(() => {
+    if (open && period && !conflictMessage) {
       reset({
         name: period.name || "",
         description: period.description || "",
@@ -84,7 +100,7 @@ export function EditPeriodDialog({
           : "",
       });
     }
-  }, [open, period, reset]);
+  }, [open, period, reset, conflictMessage]);
 
   React.useEffect(() => {
     if (fetcher.data?.success) {
@@ -95,13 +111,55 @@ export function EditPeriodDialog({
       });
       onOpenChange(false);
     } else if (fetcher.data?.error) {
+      const conflicted = fetcher.data.conflict === true;
       toast.add({
         type: "error",
-        title: "Không thể cập nhật đợt thi",
+        title: conflicted ? "Dữ liệu đã được thay đổi" : "Không thể cập nhật đợt thi",
         description: fetcher.data.error,
       });
+      if (conflicted) {
+        // Giữ nguyên dữ liệu Admin vừa gõ; chỉ hiện banner + đồng bộ ngầm.
+        setConflictMessage(fetcher.data.error ?? null);
+        revalidator.revalidate();
+      }
     }
-  }, [fetcher.data, onOpenChange]);
+  }, [fetcher.data, onOpenChange, revalidator]);
+
+  const editedName = watch("name");
+
+  // Đổi tên đợt có chứa ngày mới -> tự cập nhật Ngày bắt đầu / Ngày kết thúc
+  // (chỉ khi Admin chưa sửa tay 2 ô ngày trong phiên này).
+  React.useEffect(() => {
+    if (!dirtyFields.name) return;
+    const derived = derivePeriodScheduleFromName(editedName);
+    if (!derived.startDate || !derived.endDate) return;
+    const current = getValues();
+    if (!dirtyFields.start_date && current.start_date !== derived.startDate) {
+      setValue("start_date", derived.startDate, { shouldValidate: true, shouldDirty: true });
+    }
+    if (!dirtyFields.end_date && current.end_date !== derived.endDate) {
+      setValue("end_date", derived.endDate, { shouldValidate: true, shouldDirty: true });
+    }
+  }, [editedName, dirtyFields.name, dirtyFields.start_date, dirtyFields.end_date, getValues, setValue]);
+
+  // Nạp lại bản ghi (kèm version mới) và điền đè form khi Admin đồng ý.
+  const reloadLatest = React.useCallback(() => {
+    setConflictMessage(null);
+    reset({
+      name: period?.name || "",
+      description: period?.description || "",
+      instructions: period?.instructions || "",
+      start_date: period?.start_date || "",
+      end_date: period?.end_date || "",
+      registration_start: period?.registration_start
+        ? period.registration_start.slice(0, 16)
+        : "",
+      registration_deadline: period?.registration_deadline
+        ? period.registration_deadline.slice(0, 16)
+        : "",
+    });
+    revalidator.revalidate();
+  }, [period, reset, revalidator]);
 
   if (!period) return null;
 
@@ -118,6 +176,7 @@ export function EditPeriodDialog({
       {
         intent: "update-period",
         period_id: String(period.id),
+        version: String(period.version),
         ...data,
       },
       { method: "post" }
@@ -148,6 +207,14 @@ export function EditPeriodDialog({
 
         <form onSubmit={handleSubmit(onSubmit)}>
           <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto">
+            {conflictMessage !== null && (
+              <OptimisticConflictBanner
+                message={conflictMessage}
+                onReload={reloadLatest}
+                isReloading={revalidator.state !== "idle"}
+              />
+            )}
+
             {/* Chặn hoàn toàn khi đợt thi đã bị khóa (đóng đăng ký/hủy/hoàn thành/hết hạn) */}
             {isLocked && (
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 dark:bg-rose-950/40 dark:border-rose-900/60 dark:text-rose-300 text-xs flex items-start gap-2.5">

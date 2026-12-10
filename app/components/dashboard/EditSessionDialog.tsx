@@ -1,7 +1,7 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
-import { useFetcher } from "react-router";
+import { useFetcher, useRevalidator } from "react-router";
 import type { ExamPeriod, ExamSession, ExamType } from "~/types/exam";
 import { canSession, getSessionLockReason } from "~/lib/exam-status";
 import {
@@ -24,6 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
+import { OptimisticConflictBanner } from "~/components/shared/OptimisticConflictBanner";
 import { toast } from "~/components/ui/toast";
 import {
   CalendarDaysIcon,
@@ -54,7 +55,14 @@ export function EditSessionDialog({
   onOpenChange,
   parentPeriod,
 }: EditSessionDialogProps) {
-  const fetcher = useFetcher<{ success?: boolean; message?: string; error?: string }>();
+  const fetcher = useFetcher<{
+    success?: boolean;
+    message?: string;
+    error?: string;
+    conflict?: boolean;
+  }>();
+  const revalidator = useRevalidator();
+  const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
   const canEdit = canSession(session, "edit", parentPeriod);
   const lockReason = getSessionLockReason(session, parentPeriod);
   const isLocked = !canEdit || lockReason !== null;
@@ -83,7 +91,11 @@ export function EditSessionDialog({
   const shiftValue = watch("shift");
 
   React.useEffect(() => {
-    if (open && session) {
+    if (!open) setConflictMessage(null);
+  }, [open]);
+
+  React.useEffect(() => {
+    if (open && session && !conflictMessage) {
       reset({
         date: session.date ? session.date.slice(0, 10) : "",
         shift: session.shift || "morning",
@@ -97,7 +109,7 @@ export function EditSessionDialog({
           : "",
       });
     }
-  }, [open, session, reset]);
+  }, [open, session, reset, conflictMessage]);
 
   React.useEffect(() => {
     if (fetcher.data?.success) {
@@ -108,13 +120,35 @@ export function EditSessionDialog({
       });
       onOpenChange(false);
     } else if (fetcher.data?.error) {
+      const conflicted = fetcher.data.conflict === true;
       toast.add({
         type: "error",
-        title: "Không thể cập nhật ca thi",
+        title: conflicted ? "Dữ liệu đã được thay đổi" : "Không thể cập nhật ca thi",
         description: fetcher.data.error,
       });
+      if (conflicted) {
+        setConflictMessage(fetcher.data.error ?? null);
+        revalidator.revalidate();
+      }
     }
-  }, [fetcher.data, onOpenChange]);
+  }, [fetcher.data, onOpenChange, revalidator]);
+
+  const reloadLatest = React.useCallback(() => {
+    setConflictMessage(null);
+    reset({
+      date: session?.date ? session.date.slice(0, 10) : "",
+      shift: session?.shift || "morning",
+      capacity: session?.capacity || 40,
+      fee: session?.fee || 0,
+      registration_deadline: session?.registration_deadline
+        ? session.registration_deadline.slice(0, 16)
+        : "",
+      exam_session_check_in_at: session?.exam_session_check_in_at
+        ? session.exam_session_check_in_at.slice(0, 16)
+        : "",
+    });
+    revalidator.revalidate();
+  }, [session, reset, revalidator]);
 
   if (!session) return null;
 
@@ -132,6 +166,7 @@ export function EditSessionDialog({
         intent: "update-session",
         session_id: String(session.id),
         session_status: session.status,
+        version: String(session.version),
         date: data.date,
         shift: data.shift,
         capacity: String(data.capacity),
@@ -169,6 +204,14 @@ export function EditSessionDialog({
 
         <form onSubmit={handleSubmit(onSubmit)}>
           <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto">
+            {conflictMessage !== null && (
+              <OptimisticConflictBanner
+                message={conflictMessage}
+                onReload={reloadLatest}
+                isReloading={revalidator.state !== "idle"}
+              />
+            )}
+
             {isPublished && (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-900/60 dark:text-amber-300 text-xs flex items-start gap-2.5">
                 <AlertTriangleIcon className="size-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />

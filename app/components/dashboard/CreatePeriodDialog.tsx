@@ -16,6 +16,7 @@ import { Label } from "~/components/ui/label";
 import { Textarea } from "~/components/ui/textarea";
 import { Badge } from "~/components/ui/badge";
 import { toast } from "~/components/ui/toast";
+import { derivePeriodScheduleFromName } from "~/lib/period-schedule";
 import {
   CalendarDaysIcon,
   CalendarPlusIcon,
@@ -41,6 +42,9 @@ export function CreatePeriodDialog({ open, onOpenChange }: CreatePeriodDialogPro
     register,
     handleSubmit,
     reset,
+    setValue,
+    getValues,
+    watch,
     formState: { errors },
   } = useForm<CreateExamPeriodInput, unknown, CreateExamPeriodFormValues>({
     resolver: zodResolver(createExamPeriodSchema),
@@ -60,7 +64,7 @@ export function CreatePeriodDialog({ open, onOpenChange }: CreatePeriodDialogPro
     if (open) {
       reset({
         name: "",
-        code: `HSK-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
+        code: "",
         description: "",
         instructions: "Thí sinh vui lòng mang theo Căn cước công dân hoặc Hộ chiếu gốc và có mặt trước giờ thi 30 phút.",
         start_date: "",
@@ -70,6 +74,34 @@ export function CreatePeriodDialog({ open, onOpenChange }: CreatePeriodDialogPro
       });
     }
   }, [open, reset]);
+
+  const periodName = watch("name");
+
+  // Tự sinh mã đợt + ngày bắt đầu/kết thúc từ ngày nằm trong tên đợt thi.
+  React.useEffect(() => {
+    const derived = derivePeriodScheduleFromName(periodName);
+    const current = getValues();
+
+    if (derived.code) {
+      // Chỉ ghi đè khi ô mã còn trống hoặc đang là mã mặc định cũ.
+      if (!current.code || /^HSK-\d{4}-\d{2}$/.test(current.code)) {
+        setValue("code", derived.code, { shouldValidate: true, shouldDirty: true });
+      }
+    } else if (!current.code) {
+      setValue(
+        "code",
+        `HSK-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
+        { shouldValidate: false }
+      );
+    }
+
+    if (derived.startDate && !current.start_date) {
+      setValue("start_date", derived.startDate, { shouldValidate: true, shouldDirty: true });
+    }
+    if (derived.endDate && !current.end_date) {
+      setValue("end_date", derived.endDate, { shouldValidate: true, shouldDirty: true });
+    }
+  }, [periodName, getValues, setValue]);
 
   React.useEffect(() => {
     if (fetcher.data?.success) {

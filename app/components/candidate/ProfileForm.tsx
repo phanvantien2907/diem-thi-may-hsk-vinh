@@ -49,6 +49,11 @@ interface ProfileFormProps {
   isGuest?: boolean;
   /** Callback khi submit form thành công */
   onSubmit: (data: CandidateProfileFormValues, isNew: boolean) => Promise<void>;
+  /**
+   * Đồng bộ giá trị đang nhập ra ngoài (dùng để tự tạo hồ sơ khi thí sinh
+   * bấm "Lưu giấy tờ" trước khi bấm "Tạo hồ sơ" ở Mục 1).
+   */
+  onDraftChange?: (values: CandidateProfileFormValues) => void;
   /** Vô hiệu hóa submit (chế độ xem trước admin) */
   disabled?: boolean;
 }
@@ -81,6 +86,7 @@ export const ProfileForm = React.memo(function ProfileForm({
   defaultGender,
   isGuest = false,
   onSubmit,
+  onDraftChange,
   disabled = false,
 }: ProfileFormProps) {
   const isNew = profile === null;
@@ -95,6 +101,7 @@ export const ProfileForm = React.memo(function ProfileForm({
     control,
     setValue,
     watch,
+    getValues,
     reset,
     formState: { errors, isSubmitting },
   } = useForm<CandidateProfileFormValues>({
@@ -234,6 +241,16 @@ export const ProfileForm = React.memo(function ProfileForm({
       }));
     }
   }, [profile, defaultFullName, defaultDob, defaultGender, reset]);
+
+  // Đẩy giá trị hiện tại ra component cha (không gây re-render form)
+  React.useEffect(() => {
+    if (!onDraftChange) return;
+    onDraftChange(getValues() as CandidateProfileFormValues);
+    const subscription = watch((values) => {
+      onDraftChange(values as CandidateProfileFormValues);
+    });
+    return () => subscription.unsubscribe();
+  }, [onDraftChange, getValues, watch]);
 
   async function handleFormSubmit(data: CandidateProfileFormValues) {
     await onSubmit(data, isNew);

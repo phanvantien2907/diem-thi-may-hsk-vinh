@@ -122,6 +122,10 @@ import {
 } from "~/components/ui/pagination";
 import { toast } from "~/components/ui/toast";
 import {
+  INVALID_VERSION_MESSAGE,
+  parseOptimisticConflict,
+} from "~/lib/optimistic-lock";
+import {
   CalendarDaysIcon,
   CalendarIcon,
   CalendarClockIcon,
@@ -190,7 +194,13 @@ const createSessionSchema = z
 
 type CreateSessionInput = z.input<typeof createSessionSchema>;
 type CreateSessionValues = z.output<typeof createSessionSchema>;
-type SessionAction = { success?: boolean; message?: string; error?: string };
+type SessionAction = {
+  success?: boolean;
+  message?: string;
+  error?: string;
+  /** true khi backend trả 409 OPTIMISTIC_LOCK_CONFLICT (xem lib/optimistic-lock.ts). */
+  conflict?: boolean;
+};
 
 function getData<T>(json: ApiResponse<T>): T {
   return json.data;
@@ -407,6 +417,43 @@ export async function action({ request }: Route.ActionArgs) {
   const intent = String(formData.get("intent") ?? "");
   const sessionId = String(formData.get("session_id") ?? "");
   const periodId = String(formData.get("period_id") ?? "");
+
+  // Optimistic locking (API §1.8): mọi thao tác trên bản ghi đã tồn tại phải gửi kèm version.
+  const versionRequired = ![
+    "create",
+    "create-period",
+    "duplicate-period",
+    "delete-period",
+    "clear-cache",
+  ].includes(intent);
+  let version = Number(formData.get("version") ?? "0");
+
+  // Tự tra cứu version hiện tại khi client không gửi kèm (dialog cũ / dữ liệu tải trước
+  // migration 000027). Nhờ vậy optimistic locking chạy "ngầm", Admin không thấy lỗi version.
+  const resolveCurrentVersion = async (): Promise<number> => {
+    const target = sessionId
+      ? `/api/v1/admin/exam-sessions/${sessionId}`
+      : periodId
+        ? `/api/v1/admin/exam-periods/${periodId}`
+        : "";
+    if (!target) return 0;
+    const res = await fetch(`${API_BASE_URL}${target}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => null);
+    if (!res || !res.ok) return 0;
+    const json = (await res.json().catch(() => null)) as
+      | { data?: { version?: number } }
+      | null;
+    const current = Number(json?.data?.version ?? 0);
+    return Number.isInteger(current) && current > 0 ? current : 0;
+  };
+
+  if (versionRequired && (!Number.isInteger(version) || version < 1)) {
+    version = await resolveCurrentVersion();
+    if (version < 1) {
+      return { error: INVALID_VERSION_MESSAGE } satisfies SessionAction;
+    }
+  }
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
@@ -741,6 +788,19 @@ export async function action({ request }: Route.ActionArgs) {
     return { error: "Thao tác không hợp lệ." } satisfies SessionAction;
   }
 
+  // Đính kèm `version` vào body hiện có (hoặc tạo body mới cho các action POST vốn không có body).
+  if (versionRequired) {
+    if (body) {
+      try {
+        body = JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), version });
+      } catch {
+        body = JSON.stringify({ version });
+      }
+    } else {
+      body = JSON.stringify({ version });
+    }
+  }
+
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method,
     headers,
@@ -753,6 +813,10 @@ export async function action({ request }: Route.ActionArgs) {
     | null;
 
   if (!response.ok) {
+    const conflict = parseOptimisticConflict(response.status, json);
+    if (conflict) {
+      return { error: conflict.message, conflict: true } satisfies SessionAction;
+    }
     let errMsg = "Thao tác không thành công. Vui lòng thử lại sau.";
     if (json && "msg" in json && typeof json.msg === "string" && json.msg) {
       errMsg = json.msg;
@@ -2276,11 +2340,28 @@ export default function QuanLyKyThiCaThiPage() {
         setIsPeriodActionAlertOpen(false);
         setPeriodActionType(null);
       } else if (actionFetcher.data.error) {
+        const conflicted = actionFetcher.data.conflict === true;
         toast.add({
           type: "error",
-          title: "Không thể hoàn tất thao tác",
+          title: conflicted ? "Dữ liệu đã được thay đổi" : "Không thể hoàn tất thao tác",
           description: actionFetcher.data.error,
         });
+        if (conflicted) {
+          // 409 OPTIMISTIC_LOCK_CONFLICT: nạp lại bảng để Admin thấy version mới nhất.
+          revalidator.revalidate();
+        }
+        setSessionToCancel(null);
+        setIsCancelAlertOpen(false);
+        setSessionToPublish(null);
+        setIsPublishAlertOpen(false);
+        setSessionForPublishSchedule(null);
+        setIsPublishScheduleOpen(false);
+        setPeriodToCancel(null);
+        setIsPeriodCancelAlertOpen(false);
+        setSessionToUnpublish(null);
+        setIsSessionUnpublishAlertOpen(false);
+        setSessionToComplete(null);
+        setIsSessionCompleteAlertOpen(false);
         setPeriodForAction(null);
         setIsPeriodActionAlertOpen(false);
         setPeriodActionType(null);
@@ -2295,6 +2376,7 @@ export default function QuanLyKyThiCaThiPage() {
         intent: "cancel",
         session_id: String(sessionToCancel.id),
         session_status: sessionToCancel.status,
+        version: String(sessionToCancel.version),
       },
       { method: "post" }
     );
@@ -2307,6 +2389,7 @@ export default function QuanLyKyThiCaThiPage() {
       {
         intent: isDraft ? "delete-period" : "cancel-period",
         period_id: String(periodToCancel.id),
+        version: String(periodToCancel.version),
       },
       { method: "post" }
     );
@@ -2367,6 +2450,7 @@ export default function QuanLyKyThiCaThiPage() {
         intent: "publish-session",
         session_id: String(sessionToPublish.id),
         session_status: sessionToPublish.status,
+        version: String(sessionToPublish.version),
       },
       { method: "post" }
     );
@@ -2379,7 +2463,11 @@ export default function QuanLyKyThiCaThiPage() {
       complete: "complete-period",
     };
     actionFetcher.submit(
-      { intent: intentMap[actionType], period_id: String(period.id) },
+      {
+        intent: intentMap[actionType],
+        period_id: String(period.id),
+        version: String(period.version),
+      },
       { method: "post" }
     );
   };
@@ -2392,6 +2480,7 @@ export default function QuanLyKyThiCaThiPage() {
         intent: "complete-session",
         session_id: String(session.id),
         session_status: session.status,
+        version: String(session.version),
       },
       { method: "post" }
     );
@@ -2407,6 +2496,7 @@ export default function QuanLyKyThiCaThiPage() {
         intent: "unpublish-session",
         session_id: String(target.id),
         session_status: target.status,
+        version: String(target.version),
       },
       { method: "post" }
     );
@@ -3018,6 +3108,7 @@ export default function QuanLyKyThiCaThiPage() {
                                             type: "period",
                                             id: period.id,
                                             title: period.name,
+                                            version: period.version,
                                             code: period.code,
                                             currentDeadline: period.registration_deadline,
                                             startDate: period.start_date,
@@ -3101,6 +3192,7 @@ export default function QuanLyKyThiCaThiPage() {
                                               type: "period",
                                               id: period.id,
                                               title: period.name,
+                                              version: period.version,
                                             })
                                           }
                                         >
@@ -3945,6 +4037,7 @@ export default function QuanLyKyThiCaThiPage() {
                                             type: "session",
                                             id: session.id,
                                             title: `Ca thi #${session.id}`,
+                                            version: session.version,
                                           })
                                         }
                                       >
@@ -3960,6 +4053,7 @@ export default function QuanLyKyThiCaThiPage() {
                                             type: "session",
                                             id: session.id,
                                             title: session.name || `Ca thi #${session.id}`,
+                                            version: session.version,
                                             currentDeadline: session.registration_deadline,
                                             closedReason: session.closed_reason,
                                             startDate: session.date,

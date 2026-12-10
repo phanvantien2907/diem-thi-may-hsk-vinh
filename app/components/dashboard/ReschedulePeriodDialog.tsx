@@ -123,6 +123,7 @@ export function ReschedulePeriodDialog({
       {
         intent: "reschedule-period",
         period_id: String(period.id),
+        version: String(period.version),
         new_start_date: data.new_start_date,
         new_end_date: data.new_end_date || data.new_start_date,
         new_registration_deadline: data.new_registration_deadline

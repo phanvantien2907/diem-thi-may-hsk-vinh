@@ -31,6 +31,8 @@ export interface ReopenRegistrationTarget {
   type: "period" | "session";
   id: number;
   title: string;
+  /** Optimistic-locking counter (API §1.8). */
+  version: number;
   code?: string;
   currentDeadline?: string | null;
   closedReason?: string | null;
@@ -146,6 +148,7 @@ export function ReopenRegistrationDialog({
         {
           intent: "reopen-period-registration",
           period_id: String(target.id),
+          version: String(target.version),
           registration_deadline: rawDeadline,
         },
         { method: "post" }
@@ -155,6 +158,7 @@ export function ReopenRegistrationDialog({
         {
           intent: "reopen-session-registration",
           session_id: String(target.id),
+          version: String(target.version),
           registration_deadline: rawDeadline,
         },
         { method: "post" }

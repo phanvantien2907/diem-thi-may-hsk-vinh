@@ -118,14 +118,9 @@ export async function loader({ request }: Route.LoaderArgs) {
         return redirect("/thong-tin-thi-sinh?alert=no_document");
       }
 
-      // 3. KHÓA TOÀN DIỆN NẾU HỒ SƠ BỊ TỪ CHỐI (REJECTED STATE LOCKOUT)
-      if (latestDoc.verification_status?.toLowerCase() === "rejected") {
-        const reason =
-          latestDoc.rejection_reason ||
-          (latestDoc as any)?.reject_reason ||
-          "Ảnh chân dung hoặc giấy tờ chưa đạt tiêu chuẩn kiểm duyệt";
-        return redirect(`/thong-tin-thi-sinh?rejected=true&reason=${encodeURIComponent(reason)}`);
-      }
+      // 3. Nghiệp vụ mới: hồ sơ bị đánh dấu "cần bổ sung" KHÔNG khóa đăng ký thi.
+      // Thí sinh vẫn được chọn ca/nộp lệ phí; phần rà soát của Admin diễn ra sau
+      // và chỉ yêu cầu bổ sung giấy tờ (không khóa vĩnh viễn).
     } catch (guardErr) {
       console.error("[Route Guard] Lỗi kiểm tra trạng thái hồ sơ thí sinh:", guardErr);
     }
@@ -480,13 +475,14 @@ const RegistrationContent = React.memo(function RegistrationContent({
   // Kiểm tra tài khoản đã cập nhật thông tin cá nhân chưa
   const hasProfile = Boolean(profile && profile.id && profile.full_name && profile.dob);
 
-  // Strict State Guard: Chỉ mở khóa đăng ký khi trạng thái hồ sơ đạt chuẩn 'verified' / 'eligible'
-  const isProfileEligible =
-    isAdminPreview ||
-    liveVerificationStatus === "verified" ||
-    liveVerificationStatus === "eligible";
+  // Nghiệp vụ mới (đăng ký trước - rà soát sau):
+  //  • Thí sinh đã nộp hồ sơ + giấy tờ => được phép đăng ký thi ngay.
+  //  • Hệ thống tự khớp hồ sơ; Admin rà lại sau.
+  //  • Nếu có ngoại lệ, Admin chỉ "yêu cầu bổ sung" — không khóa vĩnh viễn.
+  const hasDocument = Boolean(outletContext?.candidateStatus?.hasDocument);
+  const isProfileEligible = isAdminPreview || (hasProfile && hasDocument);
   const isProfilePendingReview =
-    !isAdminPreview && hasProfile && !isProfileRejected && !isProfileEligible;
+    !isAdminPreview && hasProfile && hasDocument && liveVerificationStatus === "pending";
 
   // State quản lý
   const [selectedBatchDate, setSelectedBatchDate] = React.useState<string | null>(null);
@@ -822,23 +818,14 @@ const RegistrationContent = React.memo(function RegistrationContent({
       return;
     }
     if (isProfileRejected) {
-      toast.add({
-        type: "error",
-        title: "Hồ sơ của bạn đang bị từ chối",
-        description:
-          rejectionReason || "Vui lòng cập nhật lại giấy tờ tùy thân trước khi đăng ký ca thi.",
-      });
-      navigate("/thong-tin-thi-sinh?rejected=true");
-      return;
-    }
-    if (!isProfileEligible) {
+      // Nghiệp vụ mới: vẫn cho đăng ký, chỉ nhắc thí sinh bổ sung giấy tờ.
       toast.add({
         type: "warning",
-        title: "Hồ sơ đang chờ xét duyệt lại",
+        title: "Hồ sơ cần bổ sung giấy tờ",
         description:
-          "Vui lòng đợi Quản trị viên phê duyệt giấy tờ tùy thân trước khi đăng ký ca thi.",
+          (rejectionReason ? `${rejectionReason} ` : "") +
+          "Bạn vẫn có thể đăng ký ca thi; vui lòng cập nhật giấy tờ để hoàn tất rà soát.",
       });
-      return;
     }
     if (!hasProfile) {
       toast.add({
@@ -873,17 +860,7 @@ const RegistrationContent = React.memo(function RegistrationContent({
       });
       return;
     }
-    if (isProfileRejected || !isProfileEligible) {
-      toast.add({
-        type: "error",
-        title: isProfileRejected
-          ? "Hồ sơ của bạn đang bị từ chối"
-          : "Hồ sơ đang chờ xét duyệt lại",
-        description: "Thao tác đăng ký thi bị chặn do hồ sơ chưa đạt chuẩn kiểm duyệt.",
-      });
-      setIsDialogOpen(false);
-      return;
-    }
+
     if (!selectedSession) return;
     if (isSubmittingRef.current) return;
     isSubmittingRef.current = true;
@@ -952,9 +929,10 @@ const RegistrationContent = React.memo(function RegistrationContent({
           <div className="flex items-start sm:items-center gap-2.5">
             <AlertTriangleIcon className="size-5 shrink-0 text-destructive mt-0.5 sm:mt-0" aria-hidden="true" />
             <div>
-              <p className="font-semibold text-destructive">Hồ sơ thí sinh đang bị từ chối kiểm duyệt</p>
+              <p className="font-semibold text-destructive">Hồ sơ cần bổ sung giấy tờ</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {rejectionReason || "Giấy tờ hoặc ảnh chân dung của bạn chưa đạt yêu cầu. Toàn bộ chức năng đăng ký ca thi đang bị khóa."}
+                {rejectionReason || "Giấy tờ hoặc ảnh chân dung của bạn chưa đạt yêu cầu."}{" "}
+                Bạn <strong>vẫn có thể đăng ký ca thi</strong>; chỉ cần bổ sung giấy tờ để hoàn tất rà soát (không khóa vĩnh viễn).
               </p>
             </div>
           </div>
@@ -978,7 +956,7 @@ const RegistrationContent = React.memo(function RegistrationContent({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-semibold text-amber-800 dark:text-amber-300">
-                  Hồ sơ đang chờ xét duyệt lại
+                  Hồ sơ đang được rà soát
                 </p>
                 <Badge
                   variant="outline"
@@ -988,7 +966,8 @@ const RegistrationContent = React.memo(function RegistrationContent({
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Giấy tờ tùy thân của bạn đang trong trạng thái chờ Quản trị viên xét duyệt. Nút đăng ký ca thi sẽ tự động mở khóa ngay khi hồ sơ được phê duyệt.
+                Hệ thống đã khớp hồ sơ tự động và bạn <strong>có thể đăng ký ca thi ngay</strong>.
+                Quản trị viên sẽ rà lại thông tin, ảnh CCCD và khuôn mặt sau; nếu có ngoại lệ, bạn sẽ được yêu cầu bổ sung giấy tờ.
               </p>
             </div>
           </div>
@@ -1103,9 +1082,9 @@ const RegistrationContent = React.memo(function RegistrationContent({
                 </Badge>
               )}
               {isProfileRejected && !isAdminPreview && (
-                <div className="flex items-center gap-1.5 text-xs text-destructive font-medium">
+                <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400 font-medium">
                   <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
-                  <span>Hồ sơ đang bị từ chối: Vui lòng khắc phục để mở khóa đăng ký</span>
+                  <span>Hồ sơ cần bổ sung giấy tờ — bạn vẫn đăng ký được</span>
                 </div>
               )}
               {isProfilePendingReview && (
@@ -1114,7 +1093,7 @@ const RegistrationContent = React.memo(function RegistrationContent({
                   className="rounded-full px-3 py-1 text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-400/50"
                 >
                   <ClockIcon className="size-3.5 mr-1.5 shrink-0" aria-hidden="true" />
-                  Hồ sơ đang chờ xét duyệt lại
+                  Đang rà soát hồ sơ — vẫn đăng ký được
                 </Badge>
               )}
               {!hasProfile && !isAdminPreview && !isProfileRejected && (
@@ -1125,26 +1104,17 @@ const RegistrationContent = React.memo(function RegistrationContent({
               )}
               <Button
                 size="lg"
-                disabled={isAdminPreview || !hasProfile || isProfileRejected || !isProfileEligible}
+                disabled={isAdminPreview || !hasProfile || !hasDocument}
                 className={cn(
                   "rounded-full cursor-pointer hover:bg-primary/90",
-                  (!hasProfile || isAdminPreview || isProfileRejected || !isProfileEligible) &&
+                  (!hasProfile || isAdminPreview || !hasDocument) &&
                     "opacity-75 cursor-not-allowed"
                 )}
                 onClick={handleOpenConfirm}
               >
-                {isAdminPreview ? (
-                  "Đăng ký thi (Xem trước)"
-                ) : isProfileRejected ? (
-                  "Đăng ký thi (Bị khóa)"
-                ) : !isProfileEligible ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <LockIcon className="size-4" />
-                    Hồ sơ đang chờ xét duyệt lại
-                  </span>
-                ) : (
-                  "Đăng ký thi"
-                )}
+                {isAdminPreview
+                  ? "Đăng ký thi (Xem trước)"
+                  : "Đăng ký thi"}
               </Button>
             </div>
           )}

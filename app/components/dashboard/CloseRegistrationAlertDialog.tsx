@@ -19,6 +19,8 @@ export interface CloseRegistrationTarget {
   type: "period" | "session";
   id: number;
   title: string;
+  /** Optimistic-locking counter (API §1.8). */
+  version: number;
 }
 
 interface CloseRegistrationAlertDialogProps {
@@ -66,6 +68,7 @@ export function CloseRegistrationAlertDialog({
         {
           intent: "close-period-registration",
           period_id: String(target.id),
+          version: String(target.version),
           reason: reason.trim(),
         },
         { method: "post" }
@@ -75,6 +78,7 @@ export function CloseRegistrationAlertDialog({
         {
           intent: "close-session-registration",
           session_id: String(target.id),
+          version: String(target.version),
           reason: reason.trim(),
         },
         { method: "post" }

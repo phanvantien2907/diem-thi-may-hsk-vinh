@@ -16,6 +16,7 @@ import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { Badge } from "~/components/ui/badge";
 import { toast } from "~/components/ui/toast";
+import { derivePeriodScheduleFromName } from "~/lib/period-schedule";
 import {
   CopyIcon,
   RefreshCwIcon,
@@ -51,6 +52,9 @@ export function DuplicatePeriodDialog({
     register,
     handleSubmit,
     reset,
+    setValue,
+    getValues,
+    watch,
     formState: { errors },
   } = useForm<DuplicateExamPeriodInput, unknown, DuplicateExamPeriodFormValues>({
     resolver: zodResolver(duplicateExamPeriodSchema),
@@ -62,12 +66,29 @@ export function DuplicatePeriodDialog({
 
   React.useEffect(() => {
     if (open && period) {
+      const defaultName = `${period.name} (Bản sao)`;
+      const derived = derivePeriodScheduleFromName(defaultName);
       reset({
-        name: `${period.name} (Bản sao)`,
-        code: `${period.code}-NEW`,
+        name: defaultName,
+        code: derived.code ?? `${period.code}-NEW`,
       });
     }
   }, [open, period, reset]);
+
+  const duplicateName = watch("name");
+
+  React.useEffect(() => {
+    if (!period) return;
+    const derived = derivePeriodScheduleFromName(duplicateName);
+    const fallback = `${period.code}-NEW`;
+    const current = getValues().code;
+    // Chỉ tự cập nhật khi Admin đổi tên; không ghi đè mã Admin đã sửa tay.
+    if (derived.code) {
+      if (!current || current === fallback || /^HSK-\d{4}-\d{2}-\d{2}-NEW$/.test(current) || /^HSK-\d{4}-\d{2}$/.test(current)) {
+        setValue("code", derived.code, { shouldValidate: true, shouldDirty: true });
+      }
+    }
+  }, [duplicateName, period, getValues, setValue]);
 
   React.useEffect(() => {
     if (fetcher.data?.success) {
@@ -96,7 +117,10 @@ export function DuplicatePeriodDialog({
         intent: "duplicate-period",
         period_id: String(period.id),
         name: data.name || `${period.name} (Bản sao)`,
-        code: data.code || `${period.code}-NEW`,
+        code:
+          data.code ||
+          derivePeriodScheduleFromName(data.name)?.code ||
+          `${period.code}-NEW`,
       },
       { method: "post" }
     );

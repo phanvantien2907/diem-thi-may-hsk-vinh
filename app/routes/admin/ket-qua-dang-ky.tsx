@@ -7,6 +7,7 @@ import {
 import type { Route } from "./+types/ket-qua-dang-ky";
 import { requireAdminAuth } from "~/lib/auth.server";
 import { API_BASE_URL } from "~/lib/env.server";
+import { parseOptimisticConflict } from "~/lib/optimistic-lock";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Badge } from "~/components/ui/badge";
@@ -322,11 +323,19 @@ export default function RegistrationResultsRoute() {
       const res = await fetch(`/api/v1/admin/registrations/${cancelTargetCandidate.registration_id}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...payload,
+          version: cancelTargetCandidate.version ?? 1,
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(json?.error || json?.message || "Hủy đăng ký thất bại.");
+        const conflict = parseOptimisticConflict(res.status, json);
+        if (conflict) {
+          revalidator.revalidate();
+          throw new Error(conflict.message);
+        }
+        throw new Error(json?.error || json?.msg || json?.message || "Hủy đăng ký thất bại.");
       }
 
       toast.add({
@@ -357,11 +366,19 @@ export default function RegistrationResultsRoute() {
       const res = await fetch(`/api/v1/admin/registrations/${transferTargetCandidate.registration_id}/transfer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...payload,
+          version: transferTargetCandidate.version ?? 1,
+        }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(json?.error || json?.message || "Chuyển ca thi thất bại.");
+        const conflict = parseOptimisticConflict(res.status, json);
+        if (conflict) {
+          revalidator.revalidate();
+          throw new Error(conflict.message);
+        }
+        throw new Error(json?.error || json?.msg || json?.message || "Chuyển ca thi thất bại.");
       }
 
       toast.add({

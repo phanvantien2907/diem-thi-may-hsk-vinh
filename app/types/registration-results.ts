@@ -109,6 +109,8 @@ export interface SlotRegisteredCandidateItemDTO {
   seat_number: string;
   seat_status: string;
   registration_status: "pending_payment" | "confirmed" | "cancelled" | string;
+  /** Optimistic-locking counter (API §1.8) — gửi lại khi hủy/chuyển ca. */
+  version: number;
   registered_at: string;
   is_attended: boolean;
   candidate_id: number;

@@ -3,6 +3,7 @@ import { useLoaderData, useSearchParams, useFetcher, useRevalidator } from "reac
 import type { Route } from "./+types/quan-ly-giao-dich-thanh-toan";
 import { requireAdminAuth } from "~/lib/auth.server";
 import { API_BASE_URL } from "~/lib/env.server";
+import { INVALID_VERSION_MESSAGE, parseOptimisticConflict } from "~/lib/optimistic-lock";
 import type { ApiResponse } from "~/types/exam";
 import {
   CreditCardIcon,
@@ -118,6 +119,8 @@ export type PaymentStatus =
 
 export interface AdminPayment {
   id: number;
+  /** Optimistic-locking counter (API §1.8). */
+  version: number;
   exam_registration_id: number;
   candidate_name: string;
   candidate_email: string;
@@ -163,7 +166,7 @@ export interface PaymentOverviewStats {
   mismatch: number;
 }
 
-type PaymentAction = { success?: boolean; message?: string; error?: string };
+type PaymentAction = { success?: boolean; message?: string; error?: string; conflict?: boolean };
 
 // ─── Helpers: Định dạng ngày giờ chuẩn BẮT BUỘC theo Project Rules (Rule 6) ─
 // Chuẩn rút gọn không có giây: dd/MM/yyyy HH:mm
@@ -456,6 +459,13 @@ export async function action({ request }: Route.ActionArgs) {
   const intent = String(formData.get("intent") ?? "");
   const paymentId = String(formData.get("payment_id") ?? "");
 
+  // Optimistic locking (API §1.8): mọi thao tác thay đổi trạng thái payment cần version.
+  const versionRequired = intent !== "sync";
+  const version = Number(formData.get("version") ?? "0");
+  if (versionRequired && (!Number.isInteger(version) || version < 1)) {
+    return { error: INVALID_VERSION_MESSAGE } satisfies PaymentAction;
+  }
+
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
@@ -557,6 +567,12 @@ export async function action({ request }: Route.ActionArgs) {
     return { error: "Thao tác không hợp lệ." } satisfies PaymentAction;
   }
 
+  if (versionRequired) {
+    body = body
+      ? JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), version })
+      : JSON.stringify({ version });
+  }
+
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     method: "POST",
     headers,
@@ -569,6 +585,10 @@ export async function action({ request }: Route.ActionArgs) {
     | null;
 
   if (!response.ok) {
+    const conflict = parseOptimisticConflict(response.status, json);
+    if (conflict) {
+      return { error: conflict.message, conflict: true } satisfies PaymentAction;
+    }
     const errMsg =
       json
         ? ("msg" in json && typeof (json as { msg?: string }).msg === "string" && (json as { msg?: string }).msg) ||
@@ -2769,11 +2789,28 @@ export default function QuanLyGiaoDichThanhToanPage() {
       setPaymentToResolveOverpayment(null);
       setIsResolveOverpaymentDialogOpen(false);
     } else if (actionFetcher.data?.error) {
+      const conflicted = actionFetcher.data.conflict === true;
       toast.add({
         type: "error",
-        title: "Không thể hoàn tất thao tác",
+        title: conflicted ? "Dữ liệu đã được thay đổi" : "Không thể hoàn tất thao tác",
         description: actionFetcher.data.error,
       });
+      if (conflicted) {
+        // 409 OPTIMISTIC_LOCK_CONFLICT: đóng dialog + nạp lại bảng với version mới.
+        revalidator.revalidate();
+        setPaymentToConfirm(null);
+        setIsConfirmDialogOpen(false);
+        setPaymentToCancel(null);
+        setIsCancelDialogOpen(false);
+        setPaymentToMarkRefund(null);
+        setIsMarkRefundDialogOpen(false);
+        setPaymentToConfirmRefund(null);
+        setIsConfirmRefundDialogOpen(false);
+        setPaymentToTopUp(null);
+        setIsTopUpDialogOpen(false);
+        setPaymentToResolveOverpayment(null);
+        setIsResolveOverpaymentDialogOpen(false);
+      }
     }
   }, [actionFetcher.data, revalidator]);
 
@@ -2784,6 +2821,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "confirm",
         payment_id: String(paymentToConfirm.id),
+        version: String(paymentToConfirm.version ?? 1),
         evidence_url: data.evidenceUrl,
         note: data.note,
       },
@@ -2805,6 +2843,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "cancel",
         payment_id: String(paymentToCancel.id),
+        version: String(paymentToCancel.version ?? 1),
         reason: data.reason,
         evidence_url: data.evidenceUrl,
       },
@@ -2818,6 +2857,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "mark-refund",
         payment_id: String(paymentToMarkRefund.id),
+        version: String(paymentToMarkRefund.version ?? 1),
         reason: data.reason,
         evidence_url: data.evidenceUrl,
       },
@@ -2831,6 +2871,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "confirm-refund",
         payment_id: String(paymentToConfirmRefund.id),
+        version: String(paymentToConfirmRefund.version ?? 1),
         bank_ref: data.bankRef,
         note: data.note,
         evidence_url: data.evidenceUrl,
@@ -2845,6 +2886,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "top-up",
         payment_id: String(paymentToTopUp.id),
+        version: String(paymentToTopUp.version ?? 1),
         additional_amount: String(data.additionalAmount ?? 0),
         extend_hours: String(data.extendHours),
         note: data.note,
@@ -2860,6 +2902,7 @@ export default function QuanLyGiaoDichThanhToanPage() {
       {
         intent: "resolve-overpayment",
         payment_id: String(paymentToResolveOverpayment.id),
+        version: String(paymentToResolveOverpayment.version ?? 1),
         refund_amount: String(data.refundAmount ?? 0),
         note: data.note,
         evidence_url: data.evidenceUrl,

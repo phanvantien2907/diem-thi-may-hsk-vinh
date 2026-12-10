@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import type { Route } from "./+types/quan-ly-ho-so-dang-ky";
 import { requireAdminAuth } from "~/lib/auth.server";
 import { API_BASE_URL } from "~/lib/env.server";
+import { INVALID_VERSION_MESSAGE, parseOptimisticConflict } from "~/lib/optimistic-lock";
 import {
   rejectCandidateSchema,
   deactivateAccountSchema,
@@ -202,6 +203,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 1,
     account_id: 101,
+    version: 1,
     full_name: "Nguyễn Văn An",
     full_name_cn: "阮文安",
     dob: "2002-04-15T00:00:00Z",
@@ -231,6 +233,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 2,
     account_id: 102,
+    version: 1,
     full_name: "Trần Thị Mai",
     full_name_cn: "陈氏梅",
     dob: "2001-11-20T00:00:00Z",
@@ -260,6 +263,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 3,
     account_id: 103,
+    version: 1,
     full_name: "Lê Hoàng Long",
     full_name_cn: "黎黄龙",
     dob: "2000-09-05T00:00:00Z",
@@ -289,6 +293,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 4,
     account_id: 104,
+    version: 1,
     full_name: "Phạm Thu Hương",
     full_name_cn: "范秋香",
     dob: "2003-08-12T00:00:00Z",
@@ -319,6 +324,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 5,
     account_id: 105,
+    version: 1,
     full_name: "Hoàng Gia Huy",
     full_name_cn: "黄嘉辉",
     dob: "2001-03-25T00:00:00Z",
@@ -348,6 +354,7 @@ const fallbackSampleCandidates: AdminCandidateResponseDTO[] = [
   {
     id: 6,
     account_id: 106,
+    version: 1,
     full_name: "Vũ Thị Bích Ngọc",
     full_name_cn: "武氏碧玉",
     dob: "2002-12-18T00:00:00Z",
@@ -507,6 +514,15 @@ export async function action({ request }: Route.ActionArgs) {
   const intent = formData.get("intent")?.toString();
   const candidateId = formData.get("candidate_id")?.toString();
 
+  // Optimistic locking (API §1.8): các thao tác duyệt/từ chối/thu hồi cần version của hồ sơ.
+  const versionRequired = ["approve", "reject", "revoke", "reopen-review", "disable-account"].includes(
+    intent ?? ""
+  );
+  const version = Number(formData.get("version") ?? "0");
+  if (versionRequired && (!Number.isInteger(version) || version < 1)) {
+    return { error: INVALID_VERSION_MESSAGE };
+  }
+
   // Helper bust cache Redis ngay sau các thao tác thay đổi trạng thái
   const clearCandidatesCache = async () => {
     await fetch(`${API_BASE_URL}/api/v1/admin/candidates/clear-cache`, {
@@ -531,10 +547,13 @@ export async function action({ request }: Route.ActionArgs) {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
+      body: JSON.stringify({ version }),
     }).catch(() => null);
 
     if (!res || !res.ok) {
       const err = await res?.json().catch(() => null);
+      const conflict = parseOptimisticConflict(res?.status ?? 0, err);
+      if (conflict) return { error: conflict.message, conflict: true };
       return { error: err?.msg || "Không thể phê duyệt hồ sơ thí sinh." };
     }
     await clearCandidatesCache();
@@ -562,11 +581,13 @@ export async function action({ request }: Route.ActionArgs) {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ reason: parsed.data.reason }),
+      body: JSON.stringify({ reason: parsed.data.reason, version }),
     }).catch(() => null);
 
     if (!res || !res.ok) {
       const err = await res?.json().catch(() => null);
+      const conflict = parseOptimisticConflict(res?.status ?? 0, err);
+      if (conflict) return { error: conflict.message, conflict: true };
       return {
         error:
           err?.msg ||
@@ -618,11 +639,14 @@ export async function action({ request }: Route.ActionArgs) {
         confirm_account_id: Number(accountId),
         confirm_identity: parsed.data.confirm_identity,
         reason: parsed.data.reason,
+        version,
       }),
     }).catch(() => null);
 
     if (!res || !res.ok) {
       const err = await res?.json().catch(() => null);
+      const conflict = parseOptimisticConflict(res?.status ?? 0, err);
+      if (conflict) return { error: conflict.message, conflict: true };
       return { error: err?.msg || "Không thể vô hiệu hóa tài khoản thí sinh." };
     }
     await clearCandidatesCache();
@@ -763,11 +787,20 @@ export default function QuanLyHoSoDangKyPage() {
         setDisableConfirmIdentity("");
         setDisableReason("");
       } else if (data.error) {
+        const conflicted = data.conflict === true;
         toast.add({
           type: "error",
-          title: "Không thể hoàn thành",
+          title: conflicted ? "Dữ liệu đã được thay đổi" : "Không thể hoàn thành",
           description: data.error,
         });
+        if (conflicted) {
+          // 409 OPTIMISTIC_LOCK_CONFLICT: đóng dialog + tải lại danh sách với version mới.
+          revalidator.revalidate();
+          setIsRejectDialogOpen(false);
+          setIsDisableAlertOpen(false);
+          setCandidateToReject(null);
+          setCandidateToDisable(null);
+        }
       }
     }
   }, [fetcher.data, fetcher.state, resetRejectForm]);
@@ -834,7 +867,7 @@ export default function QuanLyHoSoDangKyPage() {
   // Thao tác duyệt nhanh từ hàng bảng
   const handleQuickApprove = (candidate: AdminCandidateResponseDTO) => {
     fetcher.submit(
-      { intent: "approve", candidate_id: String(candidate.id) },
+      { intent: "approve", candidate_id: String(candidate.id), version: String(candidate.version ?? 1) },
       { method: "post" }
     );
   };
@@ -865,6 +898,7 @@ export default function QuanLyHoSoDangKyPage() {
         intent: rejectMode,
         candidate_id: String(candidateToReject.id),
         reason: data.reason.trim(),
+        version: String(candidateToReject.version ?? 1),
       },
       { method: "post" }
     );
@@ -904,6 +938,7 @@ export default function QuanLyHoSoDangKyPage() {
         account_id: String(candidateToDisable.account_id),
         confirm_identity: disableConfirmIdentity.trim(),
         reason: disableReason.trim(),
+        version: String(candidateToDisable.account_version ?? candidateToDisable.version ?? 1),
       },
       { method: "post" }
     );
@@ -1781,7 +1816,7 @@ export default function QuanLyHoSoDangKyPage() {
                   ? "Thu hồi phê duyệt"
                   : rejectMode === "reopen-review"
                     ? "Mở lại xét duyệt"
-                    : "Từ chối hồ sơ"}
+                    : "Yêu cầu bổ sung"}
               </Badge>
               <span className="text-xs text-muted-foreground">• Thẩm định giấy tờ</span>
             </div>
@@ -1790,11 +1825,16 @@ export default function QuanLyHoSoDangKyPage() {
                 ? "Thu hồi phê duyệt hồ sơ thí sinh"
                 : rejectMode === "reopen-review"
                   ? "Mở lại xét duyệt hồ sơ thí sinh"
-                  : "Từ chối hồ sơ thí sinh"}
+                  : "Yêu cầu thí sinh bổ sung hồ sơ"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground mt-0.5">
               Thí sinh: <span className="font-semibold text-foreground">{candidateToReject?.full_name || <EmptyFieldBadge />}</span>
               {" • CCCD: "}{candidateToReject?.latest_document?.doc_number ? maskDocumentNumber(candidateToReject.latest_document.doc_number) : <EmptyFieldBadge />}
+              {rejectMode === "reject" && (
+                <span className="mt-1 block">
+                  Thí sinh <strong>vẫn được đăng ký thi</strong>; hệ thống gửi yêu cầu bổ sung và mở lại khi thí sinh nộp giấy tờ mới (không khóa vĩnh viễn).
+                </span>
+              )}
             </DialogDescription>
           </DialogHeader>
 
@@ -1896,7 +1936,7 @@ export default function QuanLyHoSoDangKyPage() {
                 ) : (
                   <>
                     <XCircleIcon className="size-3.5 mr-1.5" />
-                    Xác nhận từ chối
+                    Gửi yêu cầu bổ sung
                   </>
                 )}
               </Button>

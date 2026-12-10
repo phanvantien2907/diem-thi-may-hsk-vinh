@@ -468,6 +468,60 @@ function CandidateFormsWrapper({
     }
   }
 
+  // Giá trị Mục 1 đang nhập (dùng để tự tạo hồ sơ khi thí sinh lưu giấy tờ trước).
+  const profileDraftRef = React.useRef<CandidateProfileFormValues | null>(null);
+  const handleProfileDraftChange = React.useCallback(
+    (values: CandidateProfileFormValues) => {
+      profileDraftRef.current = values;
+    },
+    []
+  );
+
+  /**
+   * Tự tạo hồ sơ thí sinh từ dữ liệu đang nhập ở Mục 1.
+   * Backend yêu cầu hồ sơ phải tồn tại trước khi lưu giấy tờ đính kèm
+   * (POST /me/candidate-profile/documents trả 404 "chưa có hồ sơ thí sinh").
+   */
+  async function ensureCandidateProfileExists(): Promise<void> {
+    const draft = profileDraftRef.current;
+    if (!draft || !draft.full_name?.trim() || !draft.dob || !draft.gender) {
+      throw new Error(
+        "Chưa có hồ sơ thí sinh. Vui lòng hoàn tất Mục 1 (Họ tên, Ngày sinh, Giới tính) và bấm \"Tạo hồ sơ\" trước khi lưu giấy tờ."
+      );
+    }
+    const res = await fetch(`${apiBaseUrl}/api/v1/me/candidate-profile`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify({
+        full_name: draft.full_name.trim(),
+        ...(draft.full_name_cn ? { full_name_cn: draft.full_name_cn } : {}),
+        dob: draft.dob,
+        gender: draft.gender,
+        ...(draft.ethnicity ? { ethnicity: draft.ethnicity } : {}),
+        ...(draft.religion ? { religion: draft.religion } : {}),
+        ...(draft.nationality ? { nationality: draft.nationality } : {}),
+        ...(draft.chinese_study_years != null
+          ? { chinese_study_years: draft.chinese_study_years }
+          : {}),
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as
+      | ({ data?: CandidateResponseDTO } & ApiErrorPayload)
+      | null;
+    // 409 = hồ sơ đã tồn tại (state FE chưa kịp cập nhật): coi như thành công và cho retry.
+    if (res.status === 409) return;
+    if (!res.ok || !payload?.data) {
+      throw new Error(
+        getApiErrorMessage(payload) ??
+          "Không thể tạo hồ sơ thí sinh. Vui lòng kiểm tra lại Mục 1."
+      );
+    }
+    setProfile(payload.data);
+  }
+
   async function handleDocumentSubmit(data: CandidateDocumentFormValues) {
     if (isAdminPreview) {
       toast.add({
@@ -500,8 +554,8 @@ function CandidateFormsWrapper({
       body[key] = value;
     }
 
-    try {
-      const response = await fetch(url, {
+    const postDocuments = async () => {
+      const res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -509,10 +563,24 @@ function CandidateFormsWrapper({
         },
         body: JSON.stringify(body),
       });
-
-      const payload = (await response.json().catch(() => null)) as
+      const json = (await res.json().catch(() => null)) as
         | ({ data?: DocumentResponseDTO } & ApiErrorPayload)
         | null;
+      return { res, json };
+    };
+
+    try {
+      let { res: response, json: payload } = await postDocuments();
+
+      // Thí sinh đã có JWT nhưng chưa tạo hồ sơ (vd: mới đăng ký tài khoản):
+      // tự tạo hồ sơ từ dữ liệu Mục 1 rồi gửi lại giấy tờ đúng 1 lần.
+      if (!response.ok && !profile) {
+        const firstError = getApiErrorMessage(payload) ?? "";
+        if (/chưa có hồ sơ thí sinh/i.test(firstError)) {
+          await ensureCandidateProfileExists();
+          ({ res: response, json: payload } = await postDocuments());
+        }
+      }
 
       if (!response.ok) {
         const errorMsg =
@@ -565,12 +633,16 @@ function CandidateFormsWrapper({
           ? error.message
           : "Không thể lưu giấy tờ. Vui lòng thử lại.";
 
+      // Chỉ coi là lỗi ảnh chân dung khi thông điệp thực sự nói về ảnh/khuôn mặt.
+      const lowered = message.toLowerCase();
       const isPortraitError =
-        message.toLowerCase().includes("chân dung") ||
-        message.toLowerCase().includes("khuôn mặt") ||
-        message.toLowerCase().includes("kính") ||
-        message.toLowerCase().includes("nền") ||
-        message.toLowerCase().includes("ảnh");
+        lowered.includes("ảnh chân dung") ||
+        lowered.includes("khuôn mặt") ||
+        lowered.includes("đeo kính") ||
+        lowered.includes("nền ảnh") ||
+        lowered.includes("góc chụp") ||
+        lowered.includes("cháy sáng") ||
+        lowered.includes("bị mờ");
 
       toast.add({
         type: "error",
@@ -620,24 +692,67 @@ function CandidateFormsWrapper({
     return payload.data;
   }
 
+  // Nghiệp vụ mới: đăng ký trước — rà soát sau.
+  const documentStatus = document?.verification_status?.toLowerCase() ?? null;
+  const autoMatchState: "missing" | "verified" | "pending" | "supplement" = !document
+    ? "missing"
+    : documentStatus === "verified"
+      ? "verified"
+      : documentStatus === "rejected"
+        ? "supplement"
+        : "pending";
+
   return (
     <>
+      {/* ── Trạng thái khớp hồ sơ tự động (đăng ký trước, Admin rà soát sau) ── */}
+      <div className="rounded-xl border bg-card/60 p-4 sm:p-5 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-sm text-foreground">Khớp hồ sơ tự động</span>
+          <span
+            className={
+              autoMatchState === "verified"
+                ? "rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide"
+                : autoMatchState === "supplement"
+                  ? "rounded-full bg-destructive/15 text-destructive text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide"
+                  : "rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide"
+            }
+          >
+            {autoMatchState === "verified"
+              ? "Đã khớp"
+              : autoMatchState === "supplement"
+                ? "Cần bổ sung"
+                : autoMatchState === "pending"
+                  ? "Đang rà soát"
+                  : "Chưa nộp giấy tờ"}
+          </span>
+        </div>
+        <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed">
+          {autoMatchState === "verified"
+            ? "Thông tin cá nhân, ảnh CCCD và ảnh chân dung đã khớp tự động. Bạn có thể đăng ký thi ngay."
+            : autoMatchState === "supplement"
+              ? "Hồ sơ cần bổ sung giấy tờ. Bạn vẫn có thể đăng ký thi; vui lòng cập nhật ảnh bên dưới để hoàn tất rà soát."
+              : autoMatchState === "pending"
+                ? "Hồ sơ đã được nộp và đang rà soát. Bạn có thể đăng ký thi ngay; Quản trị viên sẽ rà lại thông tin, ảnh CCCD và khuôn mặt sau."
+                : "Bạn cần nộp ảnh CCCD (mặt trước/sau) và ảnh chân dung 3×4 ở mục 2 bên dưới để hoàn tất khớp hồ sơ tự động."}
+        </p>
+      </div>
+
       {/* ── Banner cảnh báo hồ sơ bị từ chối ── */}
       {isRejected && (
         <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 sm:p-5 text-destructive flex items-start gap-3.5 shadow-xs">
           <AlertTriangleIcon className="size-5 shrink-0 mt-0.5 text-destructive" />
           <div className="space-y-1.5 flex-1 text-left">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-sm">Hồ sơ thí sinh bị từ chối kiểm duyệt</span>
+              <span className="font-bold text-sm">Hồ sơ cần bổ sung giấy tờ</span>
               <span className="rounded-full bg-destructive/20 text-destructive text-[10px] font-bold px-2 py-0.5 uppercase tracking-wide">
-                Đăng ký thi đang bị khóa
+                Đăng ký thi không bị khóa
               </span>
             </div>
             <p className="text-xs text-foreground/90 font-medium leading-relaxed">
-              Lý do từ Ban kiểm định: &ldquo;{rejectionReason || "Ảnh chân dung hoặc giấy tờ tùy thân chưa đạt tiêu chuẩn kiểm duyệt."}&rdquo;
+              Yêu cầu từ Ban kiểm định: &ldquo;{rejectionReason || "Ảnh chân dung hoặc giấy tờ tùy thân chưa đạt tiêu chuẩn kiểm duyệt."}&rdquo;
             </p>
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              Toàn bộ các luồng chọn ca thi và nộp lệ phí sẽ bị tạm khóa cho đến khi bạn tải lại ảnh CCCD/Hộ chiếu hoặc ảnh chân dung đạt chuẩn bên dưới và nhấn &ldquo;Lưu giấy tờ&rdquo;.
+              Bạn vẫn có thể chọn ca thi và nộp lệ phí như bình thường. Vui lòng bổ sung ảnh CCCD/Hộ chiếu hoặc ảnh chân dung đạt chuẩn bên dưới rồi bấm &ldquo;Lưu giấy tờ&rdquo; để hoàn tất rà soát.
             </p>
           </div>
         </div>
@@ -650,6 +765,7 @@ function CandidateFormsWrapper({
         defaultGender={defaultAccountGender}
         isGuest={!activeToken}
         onSubmit={handleProfileSubmit}
+        onDraftChange={handleProfileDraftChange}
         disabled={isAdminPreview}
       />
       <DocumentForm
