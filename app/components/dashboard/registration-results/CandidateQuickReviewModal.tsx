@@ -82,6 +82,22 @@ export function CandidateQuickReviewModal({
     revealedImages["front"] || revealedImages["back"] || revealedImages["portrait"]
   );
 
+  // Tự động che mờ ảnh và đóng lightbox sau 1 phút (60s) vì lý do bảo mật PII
+  React.useEffect(() => {
+    if (!hasAnyRevealed && !activePhoto) return;
+    const timer = setTimeout(() => {
+      setRevealedImages({});
+      setActivePhoto(null);
+      toast.add({
+        type: "info",
+        title: "Đã tự động ẩn ảnh giấy tờ",
+        description:
+          "Phiên xem ảnh chứng thực đối soát (1 phút) đã kết thúc vì lý do bảo mật.",
+      });
+    }, 60_000);
+    return () => clearTimeout(timer);
+  }, [hasAnyRevealed, activePhoto]);
+
   const toggleAllImages = () => {
     if (hasAnyRevealed) {
       setRevealedImages({});

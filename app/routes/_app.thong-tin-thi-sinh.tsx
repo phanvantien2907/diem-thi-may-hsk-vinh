@@ -468,11 +468,21 @@ function CandidateFormsWrapper({
     }
   }
 
-  // Giá trị Mục 1 đang nhập (dùng để tự tạo hồ sơ khi thí sinh lưu giấy tờ trước).
+  // Giá trị Mục 1 đang nhập (dùng để tự tạo hồ sơ khi thí sinh lưu giấy tờ trước & theo dõi mốc dưới 14 tuổi + giới tính real-time).
   const profileDraftRef = React.useRef<CandidateProfileFormValues | null>(null);
+  const [draftDob, setDraftDob] = React.useState<string>(
+    resolvedProfile?.dob ? resolvedProfile.dob.slice(0, 10) : ""
+  );
+  const [draftGender, setDraftGender] = React.useState<string>(
+    resolvedProfile?.gender ?? ""
+  );
   const handleProfileDraftChange = React.useCallback(
     (values: CandidateProfileFormValues) => {
       profileDraftRef.current = values;
+      const nextDob = values.dob ? values.dob.slice(0, 10) : "";
+      const nextGender = values.gender ?? "";
+      setDraftDob((prev) => (prev === nextDob ? prev : nextDob));
+      setDraftGender((prev) => (prev === nextGender ? prev : nextGender));
     },
     []
   );
@@ -545,6 +555,7 @@ function CandidateFormsWrapper({
 
     const body: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
+      if (key === "guardian") continue;
       if (
         value === "" ||
         value === undefined ||
@@ -552,6 +563,16 @@ function CandidateFormsWrapper({
       )
         continue;
       body[key] = value;
+    }
+    if (data.doc_type === "birth_certificate" && data.guardian) {
+      const cleanedGuardian: Record<string, unknown> = {};
+      for (const [gKey, gVal] of Object.entries(data.guardian)) {
+        if (gVal === "" || gVal === undefined) continue;
+        cleanedGuardian[gKey] = gVal;
+      }
+      if (Object.keys(cleanedGuardian).length > 0) {
+        body.guardian = cleanedGuardian;
+      }
     }
 
     const postDocuments = async () => {
@@ -779,6 +800,8 @@ function CandidateFormsWrapper({
         onOCRDataExtracted={dispatchOCRAutoFill}
         disabled={Boolean(isAdminPreview)}
         userCccd={scannedCccd}
+        candidateDob={draftDob || profile?.dob || ""}
+        candidateGender={draftGender || profile?.gender || ""}
       />
     </>
   );

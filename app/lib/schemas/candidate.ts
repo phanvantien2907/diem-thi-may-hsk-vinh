@@ -7,6 +7,7 @@
  * Zod v4 API: dùng `error` thay vì `errorMap` / `invalid_type_error`
  */
 import { z } from "zod";
+import { checkGuardianAgeFromID } from "../age-policy.ts";
 
 // ─── Profile Schema (POST /api/v1/me/candidate-profile & Unified Guest Registration) ─
 export const candidateProfileSchema = z.object({
@@ -78,10 +79,23 @@ export const candidateProfileSchema = z.object({
 
 export type CandidateProfileFormValues = z.infer<typeof candidateProfileSchema>;
 
+// ─── Guardian Schema (Bắt buộc khi doc_type = 'birth_certificate') ────────────
+export const guardianSchema = z.object({
+  full_name: z.string().trim().max(150, "Họ tên người giám hộ không quá 150 ký tự").optional().or(z.literal("")),
+  relationship: z.enum(["father", "mother", "legal_guardian"]).optional(),
+  id_number: z.string().trim().max(20, "Số CCCD/CMND không quá 20 ký tự").optional().or(z.literal("")),
+  phone: z.string().trim().max(20, "Số điện thoại không quá 20 ký tự").optional().or(z.literal("")),
+  email: z.string().trim().email("Email người giám hộ không hợp lệ").max(150).optional().or(z.literal("")),
+  front_image_url: z.string().optional().or(z.literal("")),
+  back_image_url: z.string().optional().or(z.literal("")),
+  authorization_doc_url: z.string().optional().or(z.literal("")),
+  version: z.number().int().min(1).optional(),
+});
+
 // ─── Document Schema (POST /api/v1/me/candidate-profile/documents) ────────────
 export const candidateDocumentSchema = z
   .object({
-    doc_type: z.enum(["cccd", "passport"], {
+    doc_type: z.enum(["cccd", "passport", "birth_certificate"], {
       error: "Vui lòng chọn loại giấy tờ",
     }),
     doc_number: z
@@ -121,6 +135,7 @@ export const candidateDocumentSchema = z
       .max(255, "Địa chỉ không được vượt quá 255 ký tự")
       .optional()
       .or(z.literal("")),
+    guardian: guardianSchema.optional(),
   })
   .superRefine((val, ctx) => {
     if (val.doc_type === "cccd" && !/^(\d{9}|\d{12})$/.test(val.doc_number)) {
@@ -130,6 +145,70 @@ export const candidateDocumentSchema = z
         message:
           "Số CMND/CCCD phải gồm đúng 9 chữ số (CMND cũ) hoặc 12 chữ số (CCCD mới)",
       });
+    }
+    if (val.doc_type === "birth_certificate") {
+      if (!/^\d{12}$/.test(val.doc_number)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["doc_number"],
+          message:
+            "Số định danh cá nhân trên Giấy khai sinh phải gồm đúng 12 chữ số",
+        });
+      }
+      const g = val.guardian;
+      if (!g?.full_name?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "full_name"],
+          message: "Vui lòng nhập họ và tên Người giám hộ",
+        });
+      }
+      if (!g?.relationship) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "relationship"],
+          message: "Vui lòng chọn quan hệ với thí sinh",
+        });
+      }
+      const guardianAgeCheck = checkGuardianAgeFromID(g?.id_number);
+      if (!guardianAgeCheck.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "id_number"],
+          message:
+            guardianAgeCheck.message ??
+            "Số CCCD/CMND Người giám hộ phải gồm đúng 9 hoặc 12 chữ số",
+        });
+      }
+      if (!g?.phone?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "phone"],
+          message: "Vui lòng nhập số điện thoại Người giám hộ",
+        });
+      }
+      if (!g?.front_image_url?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "front_image_url"],
+          message: "Vui lòng tải lên ảnh mặt trước CCCD Người giám hộ",
+        });
+      }
+      if (!g?.back_image_url?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "back_image_url"],
+          message: "Vui lòng tải lên ảnh mặt sau CCCD Người giám hộ",
+        });
+      }
+      if (g?.relationship === "legal_guardian" && !g?.authorization_doc_url?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["guardian", "authorization_doc_url"],
+          message:
+            "Người giám hộ hợp pháp (không phải Cha/Mẹ) bắt buộc tải Giấy xác nhận giám hộ / ủy quyền",
+        });
+      }
     }
   });
 

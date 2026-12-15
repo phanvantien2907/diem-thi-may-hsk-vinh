@@ -3,10 +3,21 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.25
-> **Cập nhật lần cuối:** 2026-12-10
+> **Phiên bản:** v1.2.26
+> **Cập nhật lần cuối:** 2026-12-15
 
 ## Changelog
+
+### v1.2.26 (2026-12-15)
+- 👨‍👩‍👧 **Hỗ trợ Người giám hộ cho thí sinh dưới 14 tuổi chưa có thẻ CCCD (Điều 19 Luật Căn cước 2023)**:
+  - Migration `000028_candidate_guardians`: mở rộng `candidate_documents.candidate_document_type` thêm `'birth_certificate'` (Giấy khai sinh / Thông báo số định danh cá nhân VNeID) và thêm bảng `candidate_guardians` (có soft-delete + Optimistic Locking `version`).
+  - `POST /api/v1/me/candidate-profile/documents`:
+    - Thí sinh **từ đủ 14 tuổi trở lên** (`CalculateAgeOnDate(dob, nowVN) >= 14`) gửi `doc_type = "birth_certificate"` → trả **`400 Bad Request`** (bắt buộc dùng `cccd` hoặc `passport`).
+    - Thí sinh **dưới 14 tuổi** gửi `doc_type = "birth_certificate"` → **bắt buộc** truyền đối tượng `guardian` (`full_name`, `relationship`: `father | mother | legal_guardian`, `id_number` 9/12 số, `phone`, `front_image_url`, `back_image_url`, và bắt buộc `authorization_doc_url` khi `relationship = "legal_guardian"`), upsert nguyên tử kèm `version` Optimistic Locking (`409 OPTIMISTIC_LOCK_CONFLICT` khi xung đột).
+  - **Cổng chuyển tiếp tuổi 14 khi đăng ký / chuyển ca thi (`POST /api/v1/me/registrations`, `POST /api/v1/me/registrations/:id/transfer`)**: nếu hồ sơ đang dùng `birth_certificate` nhưng `exam_session_date >= sinh nhật lần thứ 14` → trả **`400 Bad Request`** yêu cầu cập nhật CCCD/Hộ chiếu cá nhân trước ngày thi.
+  - **Zero-Trust PII Gateway (`GET /api/v1/admin/candidates/:id`)**: ẩn toàn bộ URL ảnh CCCD/giấy ủy quyền người giám hộ và che `guardian.id_number`, `guardian.phone` (`pii_locked: true`) nếu thiếu `X-PII-Access-Token`, đồng thời ghi đầy đủ trường PII người giám hộ vào `VIEW_PII` audit log.
+  - **Danh sách phòng thi (`GET /api/v1/admin/exam-sessions/:id/roster`)**: bổ sung `is_under_14_birth_cert` và `guardian_summary` giúp giám thị phòng thi nhận diện và đối chiếu Giấy khai sinh bản gốc + CCCD Người giám hộ.
+  - **Frontend React Router v7**: thêm lựa chọn `birth_certificate` (chỉ bật khi `< 14` tuổi), tách biệt hoàn toàn luồng OCR CCCD Người giám hộ (`guardianOcr`) khỏi hồ sơ thí sinh, và hiển thị khối duyệt Người giám hộ (3 yếu tố đối chiếu + khóa PIN 6 số) trên `CandidateDetailDialog`.
 
 ### v1.2.25 (2026-12-10)
 - 🛟 **Fallback sang Google Cloud Vision OCR khi Gemini lỗi (hết quota/503/timeout)**:

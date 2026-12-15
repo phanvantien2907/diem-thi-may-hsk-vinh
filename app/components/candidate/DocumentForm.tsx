@@ -9,6 +9,7 @@ import {
   XCircle,
   AlertCircle,
   ShieldCheck,
+  Users,
   Loader2,
   Save,
   Crop,
@@ -74,6 +75,11 @@ import {
   type OCRResultData,
 } from "~/hooks/useOCRScanner";
 import { mergeStandardWardsFallback } from "~/lib/constants/locations";
+import {
+  GUARDIAN_RELATIONSHIP_LABEL_MAP,
+  GUARDIAN_RELATIONSHIP_OPTIONS,
+  isUnder14OnDate,
+} from "~/lib/age-policy";
 import { toast } from "~/components/ui/toast";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -98,6 +104,10 @@ interface DocumentFormProps {
   disabled?: boolean;
   /** Số CCCD tự động điền từ tài khoản */
   userCccd?: string;
+  /** Ngày sinh hiện tại của thí sinh (YYYY-MM-DD) để kiểm tra mốc dưới 14 tuổi (Điều 19 Luật Căn cước 2023) */
+  candidateDob?: string;
+  /** Giới tính hiện tại của thí sinh để tự động chuyển sang biểu mẫu Người giám hộ real-time khi < 14 tuổi */
+  candidateGender?: string;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -106,14 +116,20 @@ function formatDateForInput(isoDate: string | null | undefined): string {
   return isoDate.slice(0, 10);
 }
 
-const DOC_TYPE_OPTIONS = [
-  { value: "cccd", label: "Căn cước công dân" },
+const BASE_DOC_TYPE_OPTIONS = [
+  { value: "cccd", label: "Căn cước công dân / CMND" },
   { value: "passport", label: "Hộ chiếu" },
 ] as const;
 
+const BIRTH_CERT_DOC_TYPE_OPTION = {
+  value: "birth_certificate",
+  label: "Giấy khai sinh / Số định danh (< 14 tuổi chưa có CCCD)",
+} as const;
+
 const DOC_TYPE_LABEL_MAP: Record<string, string> = {
-  cccd: "Căn cước công dân",
+  cccd: "Căn cước công dân / CMND",
   passport: "Hộ chiếu",
+  birth_certificate: "Giấy khai sinh / Số định danh (< 14 tuổi)",
 };
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -128,7 +144,23 @@ export const DocumentForm = React.memo(function DocumentForm({
   onOCRDataExtracted,
   disabled = false,
   userCccd,
+  candidateDob,
+  candidateGender,
 }: DocumentFormProps) {
+  const isCandidateUnder14 = React.useMemo(
+    () => isUnder14OnDate(candidateDob),
+    [candidateDob]
+  );
+  const shouldAutoSwitchToGuardian =
+    isCandidateUnder14 && Boolean(candidateGender?.trim());
+  const userSelectedDocTypeRef = React.useRef(false);
+
+  const availableDocTypeOptions = React.useMemo(() => {
+    if (isCandidateUnder14 || document?.doc_type === "birth_certificate") {
+      return [...BASE_DOC_TYPE_OPTIONS, BIRTH_CERT_DOC_TYPE_OPTION];
+    }
+    return [...BASE_DOC_TYPE_OPTIONS];
+  }, [document?.doc_type, isCandidateUnder14]);
   // Province/Ward state
   const [wards, setWards] = React.useState<Ward[]>(() =>
     mergeStandardWardsFallback(
@@ -154,6 +186,16 @@ export const DocumentForm = React.memo(function DocumentForm({
     portrait_image_url?: File;
     front_image_url?: File;
     back_image_url?: File;
+  }>({});
+  const [pendingGuardianFiles, setPendingGuardianFiles] = React.useState<{
+    front_image_url?: File;
+    back_image_url?: File;
+    authorization_doc_url?: File;
+  }>({});
+  const [guardianPreviewUrls, setGuardianPreviewUrls] = React.useState<{
+    front_image_url?: string;
+    back_image_url?: string;
+    authorization_doc_url?: string;
   }>({});
 
   // Local object URLs để hiển thị preview ngay lập tức
@@ -226,8 +268,68 @@ export const DocumentForm = React.memo(function DocumentForm({
       portrait_image_url: document?.portrait_image_url ?? "",
       ward_id: document?.ward_id ?? undefined,
       address_detail: document?.address_detail ?? "",
+      guardian: document?.guardian
+        ? {
+          full_name: document.guardian.full_name ?? "",
+          relationship: document.guardian.relationship,
+          id_number: document.guardian.id_number ?? "",
+          phone: document.guardian.phone ?? "",
+          email: document.guardian.email ?? "",
+          front_image_url: document.guardian.front_image_url ?? "",
+          back_image_url: document.guardian.back_image_url ?? "",
+          authorization_doc_url: document.guardian.authorization_doc_url ?? "",
+          version: document.guardian.version,
+        }
+        : undefined,
     },
   });
+
+  const activeDocType = watch("doc_type");
+  const guardianRelationship = watch("guardian.relationship");
+  const guardianFrontUrl = watch("guardian.front_image_url");
+  const guardianBackUrl = watch("guardian.back_image_url");
+  const guardianAuthDocUrl = watch("guardian.authorization_doc_url");
+
+  // Real-time auto-switch:
+  // - Khi thí sinh < 14 tuổi và đã chọn Giới tính (chưa chủ động chọn loại giấy tờ khác và chưa có hồ sơ CCCD/Hộ chiếu đã lưu)
+  //   -> tự động chuyển ngay sang Giấy khai sinh & mở biểu mẫu Người giám hộ.
+  // - Khi ngày sinh đổi thành >= 14 tuổi -> tự động chuyển về CCCD/Hộ chiếu theo Điều 19 Luật Căn cước 2023.
+  React.useEffect(() => {
+    if (
+      shouldAutoSwitchToGuardian &&
+      !userSelectedDocTypeRef.current &&
+      (!document || document.doc_type === "birth_certificate") &&
+      activeDocType !== "birth_certificate"
+    ) {
+      setValue("doc_type", "birth_certificate", {
+        shouldValidate: false,
+        shouldDirty: true,
+      });
+      return;
+    }
+
+    if (
+      candidateDob &&
+      !isCandidateUnder14 &&
+      activeDocType === "birth_certificate"
+    ) {
+      userSelectedDocTypeRef.current = false;
+      setValue("doc_type", "cccd", { shouldValidate: true });
+      toast.add({
+        type: "warning",
+        title: "Đã chuyển sang CCCD / Hộ chiếu",
+        description:
+          "Theo Điều 19 Luật Căn cước 2023, thí sinh từ đủ 14 tuổi trở lên bắt buộc dùng CCCD/CMND hoặc Hộ chiếu.",
+      });
+    }
+  }, [
+    activeDocType,
+    candidateDob,
+    document,
+    isCandidateUnder14,
+    setValue,
+    shouldAutoSwitchToGuardian,
+  ]);
 
   React.useEffect(() => {
     if (document) {
@@ -241,6 +343,19 @@ export const DocumentForm = React.memo(function DocumentForm({
         portrait_image_url: document.portrait_image_url ?? "",
         ward_id: document.ward_id ?? undefined,
         address_detail: document.address_detail ?? "",
+        guardian: document.guardian
+          ? {
+            full_name: document.guardian.full_name ?? "",
+            relationship: document.guardian.relationship,
+            id_number: document.guardian.id_number ?? "",
+            phone: document.guardian.phone ?? "",
+            email: document.guardian.email ?? "",
+            front_image_url: document.guardian.front_image_url ?? "",
+            back_image_url: document.guardian.back_image_url ?? "",
+            authorization_doc_url: document.guardian.authorization_doc_url ?? "",
+            version: document.guardian.version,
+          }
+          : undefined,
       });
       setIsPortraitValidated(document.verification_status === "verified");
       if (document.province_id) {
@@ -591,6 +706,48 @@ export const DocumentForm = React.memo(function DocumentForm({
     },
   });
 
+  // ─── Tải ảnh giấy tờ Người giám hộ thuần túy (TUYỆT ĐỐI KHÔNG dùng AI OCR) ─
+  function handleGuardianFileSelect(
+    file: File,
+    field: "front_image_url" | "back_image_url" | "authorization_doc_url"
+  ) {
+    const quickErr = validateIdCardQuickCheck(file);
+    if (quickErr) {
+      toast.add({
+        type: "error",
+        title: "Định dạng hoặc dung lượng không hợp lệ",
+        description: quickErr,
+      });
+      return;
+    }
+    const localUrl = URL.createObjectURL(file);
+    setGuardianPreviewUrls((prev) => {
+      const old = prev[field];
+      if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+      return { ...prev, [field]: localUrl };
+    });
+    setPendingGuardianFiles((prev) => ({ ...prev, [field]: file }));
+    setValue(`guardian.${field}`, localUrl, { shouldValidate: true, shouldDirty: true });
+  }
+
+  function handleGuardianImageClear(
+    field: "front_image_url" | "back_image_url" | "authorization_doc_url"
+  ) {
+    setGuardianPreviewUrls((prev) => {
+      const old = prev[field];
+      if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    setPendingGuardianFiles((prev) => {
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    setValue(`guardian.${field}`, "", { shouldValidate: true });
+  }
+
   const isOcrScanningFront =
     ocrStatus === "QUEUED" || ocrStatus === "PROCESSING";
   const isOcrScanningBack =
@@ -920,6 +1077,12 @@ export const DocumentForm = React.memo(function DocumentForm({
     setPreviewUrls((prev) => ({ ...prev, [fieldName]: preview }));
     setPendingFiles((prev) => ({ ...prev, [fieldName]: croppedFile }));
     setValue(fieldName, preview, { shouldValidate: true, shouldDirty: true });
+
+    // Chế độ thí sinh < 14 tuổi (Giấy khai sinh + Người giám hộ): CHỈ tải ảnh thuần túy, TUYỆT ĐỐI KHÔNG gọi AI OCR.
+    if (watch("doc_type") === "birth_certificate") {
+      return;
+    }
+
     inspectCccdOrientation(croppedFile, fieldName);
 
     const side = fieldName === "front_image_url" ? "front" : "back";
@@ -1067,7 +1230,10 @@ export const DocumentForm = React.memo(function DocumentForm({
       const hasFilesToUpload = Boolean(
         pendingFiles.portrait_image_url ||
         pendingFiles.front_image_url ||
-        pendingFiles.back_image_url
+        pendingFiles.back_image_url ||
+        pendingGuardianFiles.front_image_url ||
+        pendingGuardianFiles.back_image_url ||
+        pendingGuardianFiles.authorization_doc_url
       );
 
       let signature = signatureRef.current;
@@ -1122,23 +1288,23 @@ export const DocumentForm = React.memo(function DocumentForm({
         const valData = onValidatePortrait
           ? await onValidatePortrait(uploadedPortraitUrl)
           : await (async () => {
-              const valRes = await fetch(
-                `${apiBaseUrl}/api/v1/me/candidate-profile/validate-portrait`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${token}`,
-                  },
-                  body: JSON.stringify({ portrait_image_url: uploadedPortraitUrl }),
-                }
-              );
-              const valJson = await valRes.json().catch(() => null);
-              if (!valRes.ok || !valJson?.data) {
-                throw new Error(valJson?.msg || "Không thể kiểm tra ảnh chân dung qua AI.");
+            const valRes = await fetch(
+              `${apiBaseUrl}/api/v1/me/candidate-profile/validate-portrait`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ portrait_image_url: uploadedPortraitUrl }),
               }
-              return valJson.data as ValidatePortraitResponseDTO;
-            })();
+            );
+            const valJson = await valRes.json().catch(() => null);
+            if (!valRes.ok || !valJson?.data) {
+              throw new Error(valJson?.msg || "Không thể kiểm tra ảnh chân dung qua AI.");
+            }
+            return valJson.data as ValidatePortraitResponseDTO;
+          })();
 
         if (!valData.valid) {
           // Xóa preview/file đã cắt bị từ chối nhưng GIỮ NGUYÊN originalPortraitFile để thí sinh cắt lại ngay
@@ -1169,6 +1335,36 @@ export const DocumentForm = React.memo(function DocumentForm({
         setUploading((prev) => ({ ...prev, portrait_image_url: false }));
       }
 
+      // 4b. Upload ảnh giấy tờ Người giám hộ nếu đang nộp Giấy khai sinh (< 14 tuổi)
+      if (finalData.doc_type === "birth_certificate" && signature) {
+        const nextGuardian = { ...(finalData.guardian ?? {}) };
+        if (pendingGuardianFiles.front_image_url) {
+          setUploading((prev) => ({ ...prev, guardian_front: true }));
+          setSubmitStage("Đang tải ảnh mặt trước CCCD Người giám hộ...");
+          const url = await uploadToCloudinary(pendingGuardianFiles.front_image_url, signature);
+          nextGuardian.front_image_url = url;
+          setValue("guardian.front_image_url", url);
+          setUploading((prev) => ({ ...prev, guardian_front: false }));
+        }
+        if (pendingGuardianFiles.back_image_url) {
+          setUploading((prev) => ({ ...prev, guardian_back: true }));
+          setSubmitStage("Đang tải ảnh mặt sau CCCD Người giám hộ...");
+          const url = await uploadToCloudinary(pendingGuardianFiles.back_image_url, signature);
+          nextGuardian.back_image_url = url;
+          setValue("guardian.back_image_url", url);
+          setUploading((prev) => ({ ...prev, guardian_back: false }));
+        }
+        if (pendingGuardianFiles.authorization_doc_url) {
+          setUploading((prev) => ({ ...prev, guardian_auth: true }));
+          setSubmitStage("Đang tải Giấy xác nhận giám hộ / ủy quyền...");
+          const url = await uploadToCloudinary(pendingGuardianFiles.authorization_doc_url, signature);
+          nextGuardian.authorization_doc_url = url;
+          setValue("guardian.authorization_doc_url", url);
+          setUploading((prev) => ({ ...prev, guardian_auth: false }));
+        }
+        finalData.guardian = nextGuardian;
+      }
+
       // 5. Gửi dữ liệu giấy tờ lên Backend (POST /api/v1/me/candidate-profile/documents)
       setSubmitStage("Đang lưu thông tin giấy tờ tùy thân...");
       await onSubmit(finalData);
@@ -1179,8 +1375,15 @@ export const DocumentForm = React.memo(function DocumentForm({
           URL.revokeObjectURL(url);
         }
       });
+      Object.values(guardianPreviewUrls).forEach((url) => {
+        if (url && url.startsWith("blob:")) {
+          URL.revokeObjectURL(url);
+        }
+      });
       setPendingFiles({});
       setPreviewUrls({});
+      setPendingGuardianFiles({});
+      setGuardianPreviewUrls({});
       setOriginalFiles({});
       setPortraitRejectionError(null);
     } catch (err) {
@@ -1403,8 +1606,11 @@ export const DocumentForm = React.memo(function DocumentForm({
                 render={({ field }) => (
                   <Select
                     value={field.value}
-                    onValueChange={field.onChange}
-                    items={DOC_TYPE_OPTIONS}
+                    onValueChange={(val) => {
+                      userSelectedDocTypeRef.current = true;
+                      field.onChange(val);
+                    }}
+                    items={availableDocTypeOptions}
                   >
                     <SelectTrigger
                       className="w-full cursor-pointer"
@@ -1417,7 +1623,7 @@ export const DocumentForm = React.memo(function DocumentForm({
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      {DOC_TYPE_OPTIONS.map((opt) => (
+                      {availableDocTypeOptions.map((opt) => (
                         <SelectItem key={opt.value} value={opt.value}>
                           {opt.label}
                         </SelectItem>
@@ -1436,11 +1642,18 @@ export const DocumentForm = React.memo(function DocumentForm({
             {/* Số giấy tờ */}
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="doc_number">
-                Số giấy tờ <span className="text-destructive">*</span>
+                {activeDocType === "birth_certificate"
+                  ? "Số định danh cá nhân (12 số)"
+                  : "Số giấy tờ"}{" "}
+                <span className="text-destructive">*</span>
               </Label>
               <Input
                 id="doc_number"
-                placeholder="012345678901"
+                placeholder={
+                  activeDocType === "birth_certificate"
+                    ? "040214001234"
+                    : "012345678901"
+                }
                 aria-invalid={!!errors.doc_number}
                 {...register("doc_number")}
               />
@@ -1518,18 +1731,22 @@ export const DocumentForm = React.memo(function DocumentForm({
                   errors.portrait_image_url?.message ||
                   portraitRejectionError ||
                   (submitError &&
-                  (submitError.toLowerCase().includes("chân dung") ||
-                    submitError.toLowerCase().includes("ảnh") ||
-                    submitError.toLowerCase().includes("khuôn mặt") ||
-                    submitError.toLowerCase().includes("kính") ||
-                    submitError.toLowerCase().includes("nền"))
+                    (submitError.toLowerCase().includes("chân dung") ||
+                      submitError.toLowerCase().includes("ảnh") ||
+                      submitError.toLowerCase().includes("khuôn mặt") ||
+                      submitError.toLowerCase().includes("kính") ||
+                      submitError.toLowerCase().includes("nền"))
                     ? submitError
                     : undefined)
                 }
                 aspectRatio="portrait"
               />
               <ImageDropzone
-                label="Ảnh mặt trước CCCD"
+                label={
+                  activeDocType === "birth_certificate"
+                    ? "Ảnh Giấy khai sinh / Định danh"
+                    : "Ảnh mặt trước CCCD"
+                }
                 value={previewUrls.front_image_url || frontUrl || undefined}
                 onFileSelect={(file) =>
                   handleFileSelect(file, "front_image_url")
@@ -1537,24 +1754,34 @@ export const DocumentForm = React.memo(function DocumentForm({
                 onClear={() =>
                   handleImageClear("front_image_url")
                 }
-                uploading={uploading.front_image_url || isOcrScanningFront}
+                uploading={
+                  uploading.front_image_url ||
+                  (activeDocType !== "birth_certificate" && isOcrScanningFront)
+                }
                 uploadingText={
-                  isOcrScanningFront
+                  activeDocType !== "birth_certificate" && isOcrScanningFront
                     ? `Đang quét tự động CCCD/CMND (${ocrProgress}%)...`
-                    : "Đang tải ảnh CCCD lên Cloudinary..."
+                    : activeDocType === "birth_certificate"
+                      ? "Đang tải ảnh Giấy khai sinh lên Cloudinary..."
+                      : "Đang tải ảnh CCCD lên Cloudinary..."
                 }
                 disabled={disabled || isSaving}
                 error={errors.front_image_url?.message}
-                softWarning={cccdSoftWarnings.front_image_url}
+                softWarning={
+                  activeDocType === "birth_certificate"
+                    ? undefined
+                    : cccdSoftWarnings.front_image_url
+                }
                 accept={IMAGE_ACCEPT_JPG_PNG}
                 validateFile={validateIdCardQuickCheck}
-                showIdCardGuideFrame={true}
+                showIdCardGuideFrame={activeDocType !== "birth_certificate"}
                 canRecrop={Boolean(originalFiles.front_image_url)}
                 onRecrop={() =>
                   setCropSession({ open: true, field: "front_image_url" })
                 }
                 onForceRescan={
-                  pendingFiles.front_image_url || originalFiles.front_image_url
+                  activeDocType !== "birth_certificate" &&
+                    (pendingFiles.front_image_url || originalFiles.front_image_url)
                     ? () => handleForceRescanCccd("front_image_url")
                     : undefined
                 }
@@ -1562,42 +1789,236 @@ export const DocumentForm = React.memo(function DocumentForm({
                 isRotating={Boolean(rotatingCccd.front_image_url)}
                 aspectRatio="id_card"
               />
-              <ImageDropzone
-                label="Ảnh mặt sau CCCD"
-                value={previewUrls.back_image_url || backUrl || undefined}
-                onFileSelect={(file) =>
-                  handleFileSelect(file, "back_image_url")
-                }
-                onClear={() =>
-                  handleImageClear("back_image_url")
-                }
-                uploading={uploading.back_image_url || isOcrScanningBack}
-                uploadingText={
-                  isOcrScanningBack
-                    ? `Đang quét tự động mặt sau CCCD (${backOcrProgress}%)...`
-                    : "Đang tải ảnh CCCD lên Cloudinary..."
-                }
-                disabled={disabled || isSaving}
-                error={errors.back_image_url?.message}
-                softWarning={cccdSoftWarnings.back_image_url}
-                accept={IMAGE_ACCEPT_JPG_PNG}
-                validateFile={validateIdCardQuickCheck}
-                showIdCardGuideFrame={true}
-                canRecrop={Boolean(originalFiles.back_image_url)}
-                onRecrop={() =>
-                  setCropSession({ open: true, field: "back_image_url" })
-                }
-                onForceRescan={
-                  pendingFiles.back_image_url || originalFiles.back_image_url
-                    ? () => handleForceRescanCccd("back_image_url")
-                    : undefined
-                }
-                onRotate90={() => void handleRotateCccdImage("back_image_url")}
-                isRotating={Boolean(rotatingCccd.back_image_url)}
-                aspectRatio="id_card"
-              />
+              {activeDocType !== "birth_certificate" && (
+                <ImageDropzone
+                  label="Ảnh mặt sau CCCD"
+                  value={previewUrls.back_image_url || backUrl || undefined}
+                  onFileSelect={(file) =>
+                    handleFileSelect(file, "back_image_url")
+                  }
+                  onClear={() =>
+                    handleImageClear("back_image_url")
+                  }
+                  uploading={uploading.back_image_url || isOcrScanningBack}
+                  uploadingText={
+                    isOcrScanningBack
+                      ? `Đang quét tự động mặt sau CCCD (${backOcrProgress}%)...`
+                      : "Đang tải ảnh CCCD lên Cloudinary..."
+                  }
+                  disabled={disabled || isSaving}
+                  error={errors.back_image_url?.message}
+                  softWarning={cccdSoftWarnings.back_image_url}
+                  accept={IMAGE_ACCEPT_JPG_PNG}
+                  validateFile={validateIdCardQuickCheck}
+                  showIdCardGuideFrame={true}
+                  canRecrop={Boolean(originalFiles.back_image_url)}
+                  onRecrop={() =>
+                    setCropSession({ open: true, field: "back_image_url" })
+                  }
+                  onForceRescan={
+                    pendingFiles.back_image_url || originalFiles.back_image_url
+                      ? () => handleForceRescanCccd("back_image_url")
+                      : undefined
+                  }
+                  onRotate90={() => void handleRotateCccdImage("back_image_url")}
+                  isRotating={Boolean(rotatingCccd.back_image_url)}
+                  aspectRatio="id_card"
+                />
+              )}
             </div>
           </div>
+
+          {/* ── Guardian section (Bắt buộc khi < 14 tuổi chọn birth_certificate) ── */}
+          {activeDocType === "birth_certificate" && (
+            <div className="mt-6 rounded-xl border border-primary/30 bg-primary/5 p-4 sm:p-5 space-y-4">
+              <div className="flex items-start gap-2.5">
+                <Users className="size-5 shrink-0 mt-0.5 text-primary" />
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-sm font-semibold text-foreground">
+                      Thông tin & Giấy tờ Người giám hộ (Bắt buộc với thí sinh dưới 14 tuổi)
+                    </h4>
+                    <Badge variant="outline" className="text-[10px]">
+                      Điều 19 Luật Căn cước 2023
+                    </Badge>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="guardian_full_name">
+                    Họ và tên Người giám hộ <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="guardian_full_name"
+                    placeholder="Nguyễn Văn B"
+                    aria-invalid={!!errors.guardian?.full_name}
+                    {...register("guardian.full_name")}
+                  />
+                  {errors.guardian?.full_name && (
+                    <p className="text-xs text-destructive">
+                      {errors.guardian.full_name.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label>
+                    Quan hệ với thí sinh <span className="text-destructive">*</span>
+                  </Label>
+                  <Controller
+                    name="guardian.relationship"
+                    control={control}
+                    render={({ field }) => (
+                      <Select
+                        value={field.value ?? ""}
+                        onValueChange={field.onChange}
+                        items={GUARDIAN_RELATIONSHIP_OPTIONS}
+                      >
+                        <SelectTrigger
+                          className="w-full cursor-pointer"
+                          aria-invalid={!!errors.guardian?.relationship}
+                        >
+                          <SelectValue placeholder="Chọn quan hệ">
+                            {(val) =>
+                              val
+                                ? GUARDIAN_RELATIONSHIP_LABEL_MAP[String(val)] ??
+                                String(val)
+                                : "Chọn quan hệ"
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {GUARDIAN_RELATIONSHIP_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                  {errors.guardian?.relationship && (
+                    <p className="text-xs text-destructive">
+                      {errors.guardian.relationship.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="guardian_id_number">
+                    Số CCCD/CMND Người giám hộ <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="guardian_id_number"
+                    inputMode="numeric"
+                    maxLength={12}
+                    placeholder="040085001234"
+                    aria-invalid={!!errors.guardian?.id_number}
+                    {...register("guardian.id_number")}
+                  />
+                  {errors.guardian?.id_number && (
+                    <p className="text-xs text-destructive">
+                      {errors.guardian.id_number.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="guardian_phone">
+                    Số điện thoại Người giám hộ <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="guardian_phone"
+                    type="tel"
+                    placeholder="0912345678"
+                    aria-invalid={!!errors.guardian?.phone}
+                    {...register("guardian.phone")}
+                  />
+                  {errors.guardian?.phone && (
+                    <p className="text-xs text-destructive">
+                      {errors.guardian.phone.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5 md:col-span-2">
+                  <Label htmlFor="guardian_email">
+                    Email Người giám hộ (tùy chọn)
+                  </Label>
+                  <Input
+                    id="guardian_email"
+                    type="email"
+                    placeholder="phuhuynh@example.com"
+                    aria-invalid={!!errors.guardian?.email}
+                    {...register("guardian.email")}
+                  />
+                  {errors.guardian?.email && (
+                    <p className="text-xs text-destructive">
+                      {errors.guardian.email.message}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 items-start pt-2">
+                <ImageDropzone
+                  label="CCCD Người giám hộ (Mặt trước) *"
+                  value={guardianPreviewUrls.front_image_url || guardianFrontUrl || undefined}
+                  onFileSelect={(file) =>
+                    handleGuardianFileSelect(file, "front_image_url")
+                  }
+                  onClear={() => handleGuardianImageClear("front_image_url")}
+                  uploading={uploading.guardian_front}
+                  uploadingText="Đang tải mặt trước CCCD Người giám hộ..."
+                  disabled={disabled || isSaving}
+                  error={errors.guardian?.front_image_url?.message}
+                  accept={IMAGE_ACCEPT_JPG_PNG}
+                  validateFile={validateIdCardQuickCheck}
+                  aspectRatio="id_card"
+                />
+                <ImageDropzone
+                  label="CCCD Người giám hộ (Mặt sau) *"
+                  value={guardianPreviewUrls.back_image_url || guardianBackUrl || undefined}
+                  onFileSelect={(file) =>
+                    handleGuardianFileSelect(file, "back_image_url")
+                  }
+                  onClear={() => handleGuardianImageClear("back_image_url")}
+                  uploading={uploading.guardian_back}
+                  uploadingText="Đang tải mặt sau CCCD Người giám hộ..."
+                  disabled={disabled || isSaving}
+                  error={errors.guardian?.back_image_url?.message}
+                  accept={IMAGE_ACCEPT_JPG_PNG}
+                  validateFile={validateIdCardQuickCheck}
+                  aspectRatio="id_card"
+                />
+                {guardianRelationship === "legal_guardian" && (
+                  <ImageDropzone
+                    label="Giấy xác nhận giám hộ / ủy quyền *"
+                    value={
+                      guardianPreviewUrls.authorization_doc_url ||
+                      guardianAuthDocUrl ||
+                      undefined
+                    }
+                    onFileSelect={(file) =>
+                      handleGuardianFileSelect(file, "authorization_doc_url")
+                    }
+                    onClear={() =>
+                      handleGuardianImageClear("authorization_doc_url")
+                    }
+                    uploading={uploading.guardian_auth}
+                    uploadingText="Đang tải giấy tờ giám hộ..."
+                    disabled={disabled || isSaving}
+                    error={errors.guardian?.authorization_doc_url?.message}
+                    accept={IMAGE_ACCEPT_JPG_PNG}
+                    validateFile={validateIdCardQuickCheck}
+                    aspectRatio="id_card"
+                  />
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ── Address fields ────────────────────────────────────────────── */}
           <div className="mt-6">

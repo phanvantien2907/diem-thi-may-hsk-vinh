@@ -20,7 +20,6 @@ import {
 } from "~/components/ui/dialog";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
-import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import {
   InputOTP,
@@ -30,7 +29,7 @@ import {
 } from "~/components/ui/input-otp";
 import { toast } from "~/components/ui/toast";
 
-export const PII_UNLOCK_TTL_SECONDS = 300; // 5 minutes strict TTL
+export const PII_UNLOCK_TTL_SECONDS = 60; // 1 minute strict TTL on front-end
 const MAX_PIN_ATTEMPTS = 5;
 const SUBMIT_THROTTLE_MS = 800;
 
@@ -61,13 +60,11 @@ export interface AdminPiiPinGatewayContextValue {
   remainingAttempts: number;
   lockEpoch: number;
   /**
-   * Intercepts a PII reveal action. If already unlocked within the 5-minute window,
+   * Intercepts a PII reveal action. If already unlocked within the 1-minute window,
    * invokes `onSuccess(token)` immediately; otherwise opens the 6-digit PIN modal
    * and invokes `onSuccess(token)` as soon as verification succeeds.
    */
   requestPiiUnlock: (onSuccess?: (token: string) => void) => void;
-  /** Opens the PIN Setup / Change dialog explicitly. */
-  openPinSetupDialog: () => void;
   /** Immediately locks PII access and re-blurs all open candidate images. */
   lockPiiNow: (reasonToast?: boolean) => void;
 }
@@ -110,7 +107,6 @@ export function AdminPiiPinGatewayProvider({
   // Form state
   const [pinValue, setPinValue] = React.useState("");
   const [confirmPinValue, setConfirmPinValue] = React.useState("");
-  const [currentPassword, setCurrentPassword] = React.useState("");
   const [showPinDigits, setShowPinDigits] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -138,7 +134,7 @@ export function AdminPiiPinGatewayProvider({
           type: "info",
           title: "Đã khóa cổng bảo mật ảnh PII",
           description:
-            "Phiên truy cập ảnh giấy tờ tùy thân (5 phút) đã kết thúc và toàn bộ ảnh đã được làm mờ lại.",
+            "Phiên truy cập ảnh giấy tờ tùy thân (1 phút) đã kết thúc và toàn bộ ảnh đã được làm mờ lại.",
         });
       }
     },
@@ -148,7 +144,10 @@ export function AdminPiiPinGatewayProvider({
   const startUnlockWindow = React.useCallback(
     (token: string, ttlSeconds: number) => {
       clearAutoLockTimer();
-      const safeTtl = ttlSeconds > 0 ? ttlSeconds : PII_UNLOCK_TTL_SECONDS;
+      const safeTtl =
+        ttlSeconds > 0
+          ? Math.min(ttlSeconds, PII_UNLOCK_TTL_SECONDS)
+          : PII_UNLOCK_TTL_SECONDS;
       setPiiAccessToken(token);
       setIsPiiUnlocked(true);
       setRemainingUnlockSeconds(safeTtl);
@@ -160,7 +159,7 @@ export function AdminPiiPinGatewayProvider({
     [clearAutoLockTimer, lockPiiNow]
   );
 
-  // Countdown ticker for active 5-minute PII unlock window
+  // Countdown ticker for active 1-minute PII unlock window
   React.useEffect(() => {
     if (!isPiiUnlocked || remainingUnlockSeconds <= 0) return;
     const interval = setInterval(() => {
@@ -225,7 +224,6 @@ export function AdminPiiPinGatewayProvider({
         setIsMandatoryOnboarding(true);
         setPinValue("");
         setConfirmPinValue("");
-        setCurrentPassword("");
         setErrorMessage(null);
         setIsDialogOpen(true);
       }
@@ -247,7 +245,6 @@ export function AdminPiiPinGatewayProvider({
   const resetDialogInputs = React.useCallback(() => {
     setPinValue("");
     setConfirmPinValue("");
-    setCurrentPassword("");
     setErrorMessage(null);
   }, []);
 
@@ -266,14 +263,6 @@ export function AdminPiiPinGatewayProvider({
     },
     [hasPinConfigured, isPiiUnlocked, piiAccessToken, resetDialogInputs, syncPinStatus]
   );
-
-  const openPinSetupDialog = React.useCallback(() => {
-    pendingCallbackRef.current = null;
-    resetDialogInputs();
-    setDialogMode("setup");
-    setIsMandatoryOnboarding(!hasPinConfigured);
-    setIsDialogOpen(true);
-  }, [hasPinConfigured, resetDialogInputs]);
 
   const handleVerifyPin = React.useCallback(
     async (candidatePin?: string) => {
@@ -369,9 +358,9 @@ export function AdminPiiPinGatewayProvider({
 
         toast.add({
           type: "success",
-          title: "Đã mở khóa ảnh PII (Hiệu lực 5 phút)",
+          title: "Đã mở khóa ảnh PII (Hiệu lực 1 phút)",
           description:
-            "Hệ thống sẽ tự động khóa lại và làm mờ ảnh sau 05:00 phút để bảo vệ dữ liệu cá nhân.",
+            "Hệ thống sẽ tự động khóa lại và làm mờ ảnh sau 01:00 phút để bảo vệ dữ liệu cá nhân.",
         });
 
         const cb = pendingCallbackRef.current;
@@ -400,12 +389,6 @@ export function AdminPiiPinGatewayProvider({
         setErrorMessage("Mã PIN xác nhận không khớp với mã PIN vừa nhập.");
         return;
       }
-      if (hasPinConfigured && !currentPassword.trim()) {
-        setErrorMessage(
-          "Vui lòng nhập mật khẩu đăng nhập hiện tại để xác nhận đổi mã PIN."
-        );
-        return;
-      }
 
       setIsSubmitting(true);
       setErrorMessage(null);
@@ -420,7 +403,6 @@ export function AdminPiiPinGatewayProvider({
           body: JSON.stringify({
             intent: "setup",
             pin: cleanPin,
-            current_password: currentPassword.trim() || undefined,
           }),
         });
 
@@ -462,9 +444,7 @@ export function AdminPiiPinGatewayProvider({
     },
     [
       confirmPinValue,
-      currentPassword,
       handleVerifyPin,
-      hasPinConfigured,
       pinValue,
       resetDialogInputs,
     ]
@@ -481,7 +461,6 @@ export function AdminPiiPinGatewayProvider({
       remainingAttempts,
       lockEpoch,
       requestPiiUnlock,
-      openPinSetupDialog,
       lockPiiNow,
     }),
     [
@@ -490,7 +469,6 @@ export function AdminPiiPinGatewayProvider({
       isPiiUnlocked,
       lockEpoch,
       lockPiiNow,
-      openPinSetupDialog,
       piiAccessToken,
       remainingAttempts,
       remainingLockSeconds,
@@ -546,15 +524,13 @@ export function AdminPiiPinGatewayProvider({
             <DialogTitle className="text-base font-bold text-foreground flex items-center gap-2">
               <KeyRoundIcon className="size-4 text-primary shrink-0" />
               {dialogMode === "setup"
-                ? hasPinConfigured
-                  ? "Đổi mã PIN bảo mật 6 số"
-                  : "Thiết lập mã PIN bảo mật 6 số (Lần đầu)"
+                ? "Thiết lập mã PIN bảo mật 6 số (Lần đầu)"
                 : "Nhập mã PIN 6 số để mở khóa ảnh PII"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground leading-relaxed mt-1">
               {dialogMode === "setup"
                 ? "Tài khoản quản trị viên bắt buộc cài đặt mã PIN 6 chữ số (mã hóa bcrypt) để xác thực trước khi xem ảnh CCCD/Hộ chiếu và ảnh chân dung thí sinh."
-                : "Phiên mở khóa có hiệu lực nghiêm ngặt trong 05:00 phút và tự động khóa lại khi hết hạn."}
+                : "Phiên mở khóa có hiệu lực nghiêm ngặt trong 01:00 phút và tự động khóa lại khi hết hạn."}
             </DialogDescription>
           </DialogHeader>
 
@@ -572,7 +548,7 @@ export function AdminPiiPinGatewayProvider({
                     <span className="font-mono font-bold text-destructive">
                       {formatCountdownMMSS(remainingLockSeconds)}
                     </span>{" "}
-                    trước khi thử lại hoặc đặt lại mã PIN bằng mật khẩu đăng nhập.
+                    trước khi thử lại.
                   </p>
                 </div>
               )}
@@ -638,53 +614,39 @@ export function AdminPiiPinGatewayProvider({
                 </p>
               </div>
 
-              <DialogFooter className="pt-2 border-t flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2">
+              <DialogFooter className="pt-2 border-t flex items-center justify-end gap-2">
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  onClick={() => {
-                    resetDialogInputs();
-                    setDialogMode("setup");
-                  }}
-                  className="rounded-full cursor-pointer text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => setIsDialogOpen(false)}
+                  className="rounded-full cursor-pointer text-xs"
                 >
-                  Quên / Đổi mã PIN?
+                  Đóng
                 </Button>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setIsDialogOpen(false)}
-                    className="rounded-full cursor-pointer text-xs"
-                  >
-                    Đóng
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={
-                      isSubmitting ||
-                      pinValue.length !== 6 ||
-                      (isLockedOut && remainingLockSeconds > 0)
-                    }
-                    onClick={() => void handleVerifyPin()}
-                    className="rounded-full cursor-pointer text-xs font-medium"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <RefreshCwIcon className="size-3.5 mr-1.5 animate-spin" />
-                        Đang xác thực...
-                      </>
-                    ) : (
-                      <>
-                        <LockIcon className="size-3.5 mr-1.5" />
-                        Mở khóa (5 phút)
-                      </>
-                    )}
-                  </Button>
-                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    isSubmitting ||
+                    pinValue.length !== 6 ||
+                    (isLockedOut && remainingLockSeconds > 0)
+                  }
+                  onClick={() => void handleVerifyPin()}
+                  className="rounded-full cursor-pointer text-xs font-medium"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCwIcon className="size-3.5 mr-1.5 animate-spin" />
+                      Đang xác thực...
+                    </>
+                  ) : (
+                    <>
+                      <LockIcon className="size-3.5 mr-1.5" />
+                      Mở khóa (1 phút)
+                    </>
+                  )}
+                </Button>
               </DialogFooter>
             </div>
           ) : (
@@ -769,43 +731,12 @@ export function AdminPiiPinGatewayProvider({
                   </InputOTP>
                 </div>
 
-                {hasPinConfigured && (
-                  <div className="space-y-1.5 pt-1">
-                    <Label htmlFor="admin-current-password" className="text-xs font-semibold">
-                      Mật khẩu đăng nhập hiện tại <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      id="admin-current-password"
-                      type="password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="Nhập mật khẩu tài khoản Admin để xác nhận..."
-                      className="h-9 text-xs"
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                )}
               </div>
 
               <DialogFooter className="pt-2 border-t flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2">
-                {hasPinConfigured ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      resetDialogInputs();
-                      setDialogMode("verify");
-                    }}
-                    className="rounded-full cursor-pointer text-xs text-muted-foreground"
-                  >
-                    Quay lại xác thực PIN
-                  </Button>
-                ) : (
-                  <span className="text-[11px] text-muted-foreground">
-                    Mã hóa một chiều bằng thuật toán bcrypt
-                  </span>
-                )}
+                <span className="text-[11px] text-muted-foreground">
+                  Mã hóa một chiều bằng thuật toán bcrypt
+                </span>
                 <Button
                   type="submit"
                   size="sm"
@@ -850,7 +781,6 @@ export function useAdminPiiPinGateway(): AdminPiiPinGatewayContextValue {
       remainingAttempts: MAX_PIN_ATTEMPTS,
       lockEpoch: 0,
       requestPiiUnlock: () => {},
-      openPinSetupDialog: () => {},
       lockPiiNow: () => {},
     };
   }

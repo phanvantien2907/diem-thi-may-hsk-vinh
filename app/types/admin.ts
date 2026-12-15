@@ -86,7 +86,7 @@ export type DocumentVerificationStatus = "pending" | "verified" | "rejected";
 export interface CandidateDocument {
   id: number;
   candidate_id: number;
-  doc_type: "cccd" | "passport" | string;
+  doc_type: "cccd" | "passport" | "birth_certificate" | string;
   doc_number: string;
   issue_date?: string | null;
   issue_place?: string | null;
@@ -104,6 +104,25 @@ export interface CandidateDocument {
   address_detail?: string | null;
 }
 
+export interface AdminGuardianDTO {
+  id: number;
+  candidate_id: number;
+  full_name: string;
+  relationship: "father" | "mother" | "legal_guardian" | string;
+  id_number: string;
+  phone: string;
+  email?: string | null;
+  front_image_url?: string | null;
+  back_image_url?: string | null;
+  authorization_doc_url?: string | null;
+  has_front_image?: boolean;
+  has_back_image?: boolean;
+  has_authorization_doc?: boolean;
+  pii_locked?: boolean;
+  age_manual_check_required?: boolean;
+  version: number;
+}
+
 export interface AdminCandidateResponseDTO {
   id: number;
   account_id: number;
@@ -117,7 +136,10 @@ export interface AdminCandidateResponseDTO {
   chinese_study_years?: number | null;
   phone?: string | null;
   email?: string | null;
+  is_under_14?: boolean;
+  requires_guardian?: boolean;
   latest_document?: CandidateDocument | null;
+  guardian?: AdminGuardianDTO | null;
   exam_level?: string | null;
   target_exam_level?: string | null;
   created_at?: string;

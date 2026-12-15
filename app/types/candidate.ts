@@ -6,7 +6,8 @@
 // ─── Enums ────────────────────────────────────────────────────────────────────
 
 export type CandidateGender = "male" | "female" | "other";
-export type DocumentType = "cccd" | "passport";
+export type DocumentType = "cccd" | "passport" | "birth_certificate";
+export type GuardianRelationship = "father" | "mother" | "legal_guardian";
 export type VerificationStatus = "pending" | "verified" | "rejected";
 
 // ─── Candidate Profile ────────────────────────────────────────────────────────
@@ -47,6 +48,43 @@ export interface CandidateResponseDTO {
   nationality: string;
   mother_tongue: string | null;
   chinese_study_years: number | null;
+  is_under_14?: boolean;
+  version?: number;
+}
+
+// ─── Guardian (Người giám hộ cho thí sinh < 14 tuổi chưa có CCCD) ────────────
+
+export interface GuardianInfoInput {
+  full_name: string;
+  relationship: GuardianRelationship;
+  id_number: string;
+  phone: string;
+  email?: string;
+  front_image_url: string;
+  back_image_url: string;
+  authorization_doc_url?: string;
+  version?: number;
+}
+
+export interface GuardianResponseDTO {
+  id: number;
+  candidate_id: number;
+  full_name: string;
+  relationship: GuardianRelationship;
+  id_number: string;
+  phone: string;
+  email?: string | null;
+  front_image_url: string;
+  back_image_url: string;
+  authorization_doc_url?: string | null;
+  version: number;
+}
+
+export interface AdminGuardianResponseDTO extends GuardianResponseDTO {
+  has_front_image: boolean;
+  has_back_image: boolean;
+  has_authorization_doc: boolean;
+  pii_locked: boolean;
 }
 
 // ─── Candidate Documents ──────────────────────────────────────────────────────
@@ -62,6 +100,7 @@ export interface CreateDocumentRequest {
   portrait_image_url: string;
   ward_id?: number;
   address_detail?: string;
+  guardian?: GuardianInfoInput;
 }
 
 /** Response DTO từ documents endpoint */
@@ -80,6 +119,8 @@ export interface DocumentResponseDTO {
   ward_id?: number | null;
   province_id?: number | null;
   address_detail?: string | null;
+  guardian?: GuardianResponseDTO | null;
+  version?: number;
 }
 
 /** Kết quả tiền kiểm định ảnh chân dung (POST /api/v1/me/candidate-profile/validate-portrait) */

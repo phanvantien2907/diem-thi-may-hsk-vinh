@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Save } from "lucide-react";
+import { Loader2, Save, Users } from "lucide-react";
 
 import {
   candidateProfileSchema,
@@ -32,6 +32,7 @@ import {
   sanitizeOCREthnicity,
   sanitizeOCRReligion,
 } from "~/hooks/useOCRScanner";
+import { isUnder14OnDate } from "~/lib/age-policy";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 interface ProfileFormProps {
@@ -252,6 +253,14 @@ export const ProfileForm = React.memo(function ProfileForm({
     return () => subscription.unsubscribe();
   }, [onDraftChange, getValues, watch]);
 
+  const watchedDob = watch("dob");
+  const watchedGender = watch("gender");
+  const isUnder14Profile = React.useMemo(
+    () => isUnder14OnDate(watchedDob),
+    [watchedDob]
+  );
+  const isUnder14GuardianReady = isUnder14Profile && Boolean(watchedGender);
+
   async function handleFormSubmit(data: CandidateProfileFormValues) {
     await onSubmit(data, isNew);
   }
@@ -261,13 +270,30 @@ export const ProfileForm = React.memo(function ProfileForm({
       <CardHeader>
         <CardTitle>1. Thông tin cá nhân</CardTitle>
         <CardDescription>
-          {isNew
-            ? "Điền đầy đủ thông tin cá nhân để tạo hồ sơ thí sinh."
-            : "Cập nhật thông tin cá nhân của bạn."}
+          {isUnder14GuardianReady
+            ? "Thí sinh dưới 14 tuổi (Điều 19 Luật Căn cước 2023) — vui lòng nhập thủ công thông tin thí sinh và hoàn tất mục Người giám hộ ở bên dưới."
+            : isNew
+              ? "Điền đầy đủ thông tin cá nhân để tạo hồ sơ thí sinh."
+              : "Cập nhật thông tin cá nhân của bạn."}
         </CardDescription>
       </CardHeader>
 
       <CardContent>
+        {isUnder14Profile && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-primary/30 bg-primary/5 p-3.5 text-xs text-foreground">
+            <Users className="size-4 shrink-0 mt-0.5 text-primary" />
+            <div className="min-w-0 space-y-1">
+              <p className="font-semibold">
+                {isUnder14GuardianReady
+                  ? "Đã tự động kích hoạt chế độ Thí sinh dưới 14 tuổi & Người giám hộ"
+                  : "Phát hiện thí sinh dưới 14 tuổi — vui lòng chọn Giới tính để tự động mở biểu mẫu Người giám hộ"}
+              </p>
+              <p className="text-muted-foreground leading-relaxed break-words">
+                Theo Điều 19 Luật Căn cước 2023, thí sinh dưới 14 tuổi chưa có thẻ CCCD sử dụng Số định danh cá nhân (12 số trên Giấy khai sinh) và nộp kèm thông tin Người giám hộ ở Mục 2. Toàn bộ thông tin mục này được nhập thủ công và chỉ tải ảnh lên (không dùng AI đọc tự động).
+              </p>
+            </div>
+          </div>
+        )}
         <form onSubmit={handleSubmit(handleFormSubmit)}>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5 lg:grid-cols-3">
             {/* Họ và tên — span 2 col on desktop (lg:grid-cols-3) so 8 fields form 3 full rows on lg and 4 full rows on md */}
@@ -445,13 +471,20 @@ export const ProfileForm = React.memo(function ProfileForm({
             <div className="mt-5 pt-5 border-t border-border/60 grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="cccd">
-                  Số CMND (9 số) / CCCD (12 số) <span className="text-destructive">*</span>
+                  {isUnder14Profile
+                    ? "Số định danh cá nhân (12 số trên Giấy khai sinh)"
+                    : "Số CMND (9 số) / CCCD (12 số)"}{" "}
+                  <span className="text-destructive">*</span>
                 </Label>
                 <Input
                   id="cccd"
                   inputMode="numeric"
                   maxLength={12}
-                  placeholder="VD: 187654321 hoặc 038099012345"
+                  placeholder={
+                    isUnder14Profile
+                      ? "VD: 040214001234 (12 số trên Giấy khai sinh)"
+                      : "VD: 187654321 hoặc 038099012345"
+                  }
                   aria-invalid={!!errors.cccd}
                   {...register("cccd")}
                 />
