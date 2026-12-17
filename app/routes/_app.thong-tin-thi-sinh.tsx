@@ -31,6 +31,11 @@ import { clearClientLoggedOut } from "~/components/auth/AuthBackGuard";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Card, CardHeader, CardContent, CardTitle, CardDescription } from "~/components/ui/card";
 import { AlertTriangleIcon } from "lucide-react";
+import { parseOptimisticConflict } from "~/lib/optimistic-lock";
+import {
+  attachCandidateVersion,
+  syncDocumentAfterProfilePatch,
+} from "~/lib/candidate-review-state";
 
 type ApiErrorPayload = {
   msg?: string;
@@ -219,6 +224,23 @@ function CandidateFormsWrapper({
 
   const [profile, setProfile] = React.useState(resolvedProfile);
   const [document, setDocument] = React.useState(resolvedDocument);
+  const latestProfileVersionRef = React.useRef<number | undefined>(
+    resolvedProfile?.version
+  );
+
+  React.useEffect(() => {
+    setProfile(resolvedProfile);
+    latestProfileVersionRef.current = resolvedProfile?.version;
+  }, [resolvedProfile]);
+
+  React.useEffect(() => {
+    setDocument(resolvedDocument);
+  }, [resolvedDocument]);
+
+  const updateProfileState = React.useCallback((next: CandidateResponseDTO | null) => {
+    latestProfileVersionRef.current = next?.version;
+    setProfile(next);
+  }, []);
   const [activeToken, setActiveToken] = React.useState<string | null>(token);
   const [scannedCccd, setScannedCccd] = React.useState<string>(userCccd);
   const defaultAccountGender = React.useMemo(
@@ -423,10 +445,17 @@ function CandidateFormsWrapper({
         headers["Authorization"] = `Bearer ${currentToken}`;
       }
 
+      const requestBody = !isNew
+        ? attachCandidateVersion(
+            body,
+            latestProfileVersionRef.current ?? profile?.version
+          )
+        : body;
+
       const response = await fetch(url, {
         method,
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify(requestBody),
       });
 
       const payload = (await response.json().catch(() => null)) as
@@ -434,6 +463,18 @@ function CandidateFormsWrapper({
         | null;
 
       if (!response.ok) {
+        const conflict = parseOptimisticConflict(response.status, payload);
+        if (conflict) {
+          if (revalidator.state === "idle") {
+            revalidator.revalidate();
+          }
+          toast.add({
+            type: "warning",
+            title: "Dữ liệu hồ sơ vừa thay đổi",
+            description: conflict.message,
+          });
+          return;
+        }
         throw new Error(
           getApiErrorMessage(payload) ??
           "Không thể lưu thông tin. Vui lòng thử lại."
@@ -444,7 +485,10 @@ function CandidateFormsWrapper({
         throw new Error("API không trả về hồ sơ sau khi lưu.");
       }
 
-      setProfile(payload.data);
+      updateProfileState(payload.data);
+      if (!isNew) {
+        setDocument((prev) => syncDocumentAfterProfilePatch(prev));
+      }
 
       // Xóa cache cá nhân trên Redis để đồng bộ ngay lập tức (Section 3.14 API documentation)
       if (currentToken) {
@@ -530,9 +574,12 @@ function CandidateFormsWrapper({
     // Guest-First: đăng ký tài khoản + đăng nhập lấy JWT
     if (!currentToken) {
       const cccdToRegister = (data.cccd || scannedCccd || "").trim();
-      if (!/^(\d{9}|\d{12})$/.test(cccdToRegister)) {
+      if (/^\d{9}$/.test(cccdToRegister)) {
+        throw new Error("Giấy tờ này không còn hiệu lực.");
+      }
+      if (!/^\d{12}$/.test(cccdToRegister)) {
         throw new Error(
-          "Vui lòng nhập Số định danh cá nhân / CCCD (12 số) hoặc CMND (9 số) hợp lệ ở Mục 1."
+          "Vui lòng nhập Số định danh cá nhân / CCCD / Căn cước (12 số) hợp lệ ở Mục 1."
         );
       }
       if (!data.phone || !data.email || !data.password) {
@@ -619,21 +666,39 @@ function CandidateFormsWrapper({
       profileBody[key] = value;
     }
 
+    const requestProfileBody = !isNewProfile
+      ? attachCandidateVersion(
+          profileBody,
+          latestProfileVersionRef.current ?? profile?.version
+        )
+      : profileBody;
+
     const profRes = await fetch(`${apiBaseUrl}/api/v1/me/candidate-profile`, {
       method: isNewProfile ? "POST" : "PATCH",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${currentToken}`,
       },
-      body: JSON.stringify(profileBody),
+      body: JSON.stringify(requestProfileBody),
     });
     const profPayload = (await profRes.json().catch(() => null)) as
       | ({ data?: CandidateResponseDTO } & ApiErrorPayload)
       | null;
 
     if (profRes.ok && profPayload?.data) {
-      setProfile(profPayload.data);
+      updateProfileState(profPayload.data);
+      if (!isNewProfile) {
+        setDocument((prev) => syncDocumentAfterProfilePatch(prev));
+      }
       return currentToken;
+    }
+
+    const profConflict = parseOptimisticConflict(profRes.status, profPayload);
+    if (profConflict) {
+      if (revalidator.state === "idle") {
+        revalidator.revalidate();
+      }
+      throw new Error(profConflict.message);
     }
 
     // 409 khi tạo mới (đã tồn tại) hoặc khi PATCH (đã có đăng ký active): giữ nguyên profile hiện tại và tiếp tục lưu giấy tờ
@@ -684,7 +749,7 @@ function CandidateFormsWrapper({
           "Không thể tạo hồ sơ thí sinh. Vui lòng kiểm tra lại Mục 1."
       );
     }
-    setProfile(payload.data);
+    updateProfileState(payload.data);
   }
 
   async function handleDocumentSubmit(
@@ -734,14 +799,20 @@ function CandidateFormsWrapper({
       }
     }
 
+    const wasPreviouslyRejected = document?.verification_status === "rejected";
+
     const postDocuments = async () => {
+      const versionedBody = attachCandidateVersion(
+        body,
+        latestProfileVersionRef.current ?? profile?.version
+      );
       const res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${effectiveToken}`,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(versionedBody),
       });
       const json = (await res.json().catch(() => null)) as
         | ({ data?: DocumentResponseDTO } & ApiErrorPayload)
@@ -762,6 +833,18 @@ function CandidateFormsWrapper({
       }
 
       if (!response.ok) {
+        const conflict = parseOptimisticConflict(response.status, payload);
+        if (conflict) {
+          if (revalidator.state === "idle") {
+            revalidator.revalidate();
+          }
+          toast.add({
+            type: "warning",
+            title: "Dữ liệu hồ sơ vừa thay đổi",
+            description: conflict.message,
+          });
+          return;
+        }
         const errorMsg =
           getApiErrorMessage(payload) ??
           "Không thể lưu giấy tờ. Vui lòng kiểm tra lại thông tin.";
@@ -772,6 +855,9 @@ function CandidateFormsWrapper({
         throw new Error("API không trả về dữ liệu giấy tờ sau khi lưu.");
       }
 
+      if (typeof latestProfileVersionRef.current === "number") {
+        latestProfileVersionRef.current += 1;
+      }
       setDocument(payload.data);
 
       // Xóa cache cá nhân trên Redis để đồng bộ ngay lập tức (Section 3.14 API documentation)
@@ -795,6 +881,13 @@ function CandidateFormsWrapper({
           description:
             rejectionReason ||
             "Ảnh không đáp ứng yêu cầu. Vui lòng tải lại ảnh khác.",
+        });
+      } else if (wasPreviouslyRejected && verificationStatus === "pending") {
+        toast.add({
+          type: "success",
+          title: "Đã gửi lại hồ sơ chờ xét duyệt!",
+          description:
+            "Hồ sơ đã chuyển từ trạng thái Từ chối sang Chờ duyệt để quản trị viên thẩm định lại.",
         });
       } else {
         toast.add({

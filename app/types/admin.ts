@@ -174,7 +174,6 @@ export interface DuplicateCandidateItem {
 export interface CandidateRowActions {
   canApprove: boolean;
   canReject: boolean;
-  canReopenReview: boolean;
   canRevoke: boolean;
   canCheckDuplicate: boolean;
   canCopyDocNumber: boolean;

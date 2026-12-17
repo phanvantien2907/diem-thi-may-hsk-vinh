@@ -165,7 +165,6 @@ function getCandidateActions(c: AdminCandidateResponseDTO): CandidateRowActions 
   return {
     canApprove: Boolean(doc) && status === "pending",
     canReject: Boolean(doc) && status === "pending",
-    canReopenReview: Boolean(doc) && status === "rejected",
     canRevoke: Boolean(doc) && status === "verified",
     canCheckDuplicate: Boolean(doc?.doc_number),
     canCopyDocNumber: Boolean(doc?.doc_number),
@@ -725,9 +724,9 @@ export default function QuanLyHoSoDangKyPage() {
   const [auditLogCandidate, setAuditLogCandidate] = React.useState<AdminCandidateResponseDTO | null>(null);
   const [isAuditLogOpen, setIsAuditLogOpen] = React.useState(false);
 
-  // State Dialog Từ chối / Thu hồi / Mở lại xét duyệt kèm lý do (RHF + Zod theo chuẩn dự án)
+  // State Dialog Từ chối / Thu hồi kèm lý do (RHF + Zod theo chuẩn dự án)
   const [candidateToReject, setCandidateToReject] = React.useState<AdminCandidateResponseDTO | null>(null);
-  const [rejectMode, setRejectMode] = React.useState<"reject" | "revoke" | "reopen-review">("reject");
+  const [rejectMode, setRejectMode] = React.useState<"reject" | "revoke">("reject");
   const [isRejectDialogOpen, setIsRejectDialogOpen] = React.useState(false);
 
   const {
@@ -872,10 +871,10 @@ export default function QuanLyHoSoDangKyPage() {
     );
   };
 
-  // Mở Dialog Từ chối / Thu hồi / Mở lại xét duyệt
+  // Mở Dialog Từ chối / Thu hồi
   const handleOpenReject = (
     candidate: AdminCandidateResponseDTO,
-    mode: "reject" | "revoke" | "reopen-review" = "reject"
+    mode: "reject" | "revoke" = "reject"
   ) => {
     setCandidateToReject(candidate);
     setRejectMode(mode);
@@ -883,9 +882,7 @@ export default function QuanLyHoSoDangKyPage() {
       reason:
         mode === "revoke"
           ? "Thu hồi phê duyệt để thí sinh chụp lại ảnh giấy tờ rõ nét hơn"
-          : mode === "reopen-review"
-            ? "Mở lại xét duyệt hồ sơ sau khi rà soát bổ sung thông tin thí sinh"
-            : "Ảnh CCCD bị mờ, không đọc được thông tin",
+          : "Ảnh CCCD bị mờ, không đọc được thông tin",
     });
     setIsRejectDialogOpen(true);
   };
@@ -1580,7 +1577,7 @@ export default function QuanLyHoSoDangKyPage() {
                                     )}
                                   </DropdownMenuGroup>
 
-                                  {(actions.canApprove || actions.canReject || actions.canRevoke || actions.canReopenReview) && (
+                                  {(actions.canApprove || actions.canReject || actions.canRevoke) && (
                                     <>
                                       <DropdownMenuSeparator className="my-1" />
                                       <DropdownMenuLabel className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider px-2 py-1">
@@ -1613,15 +1610,6 @@ export default function QuanLyHoSoDangKyPage() {
                                           >
                                             <Undo2Icon className="size-3.5 mr-2" />
                                             Thu hồi phê duyệt
-                                          </DropdownMenuItem>
-                                        )}
-                                        {actions.canReopenReview && (
-                                          <DropdownMenuItem
-                                            className="cursor-pointer text-xs rounded-lg font-medium text-blue-600 dark:text-blue-400 focus:text-blue-600 focus:bg-blue-50 dark:focus:bg-blue-950/40"
-                                            onClick={() => handleOpenReject(c, "reopen-review")}
-                                          >
-                                            <RotateCcwIcon className="size-3.5 mr-2" />
-                                            Mở lại xét duyệt
                                           </DropdownMenuItem>
                                         )}
                                       </DropdownMenuGroup>
@@ -1779,10 +1767,6 @@ export default function QuanLyHoSoDangKyPage() {
           setIsDetailOpen(false);
           handleOpenReject(c, "reject");
         }}
-        onReopenReview={(c) => {
-          setIsDetailOpen(false);
-          handleOpenReject(c, "reopen-review");
-        }}
         onRevoke={(c) => {
           setIsDetailOpen(false);
           handleOpenReject(c, "revoke");
@@ -1797,7 +1781,7 @@ export default function QuanLyHoSoDangKyPage() {
         onOpenChange={setIsAuditLogOpen}
       />
 
-      {/* ── 6. Dialog Từ Chối / Thu Hồi / Mở Lại Xét Duyệt Kèm Lý Do (RHF + Zod) ─ */}
+      {/* ── 6. Dialog Từ Chối / Thu Hồi Kèm Lý Do (RHF + Zod) ──────────────────── */}
       <Dialog open={isRejectDialogOpen} onOpenChange={setIsRejectDialogOpen}>
         <DialogContent className="max-w-xl max-h-[90vh] overflow-hidden p-0">
           <DialogHeader className="p-6 pb-4 pr-12 border-b bg-muted/20">
@@ -1807,32 +1791,24 @@ export default function QuanLyHoSoDangKyPage() {
                 className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                   rejectMode === "revoke"
                     ? "text-amber-600 border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-900/60"
-                    : rejectMode === "reopen-review"
-                      ? "text-blue-600 border-blue-300 bg-blue-50 dark:bg-blue-950/40 dark:border-blue-900/60"
-                      : "text-destructive border-destructive/20 bg-destructive/5"
+                    : "text-destructive border-destructive/20 bg-destructive/5"
                 }`}
               >
-                {rejectMode === "revoke"
-                  ? "Thu hồi phê duyệt"
-                  : rejectMode === "reopen-review"
-                    ? "Mở lại xét duyệt"
-                    : "Yêu cầu bổ sung"}
+                {rejectMode === "revoke" ? "Thu hồi phê duyệt" : "Yêu cầu bổ sung"}
               </Badge>
               <span className="text-xs text-muted-foreground">• Thẩm định giấy tờ</span>
             </div>
             <DialogTitle className="text-xl font-bold text-foreground">
               {rejectMode === "revoke"
                 ? "Thu hồi phê duyệt hồ sơ thí sinh"
-                : rejectMode === "reopen-review"
-                  ? "Mở lại xét duyệt hồ sơ thí sinh"
-                  : "Yêu cầu thí sinh bổ sung hồ sơ"}
+                : "Yêu cầu thí sinh bổ sung hồ sơ"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground mt-0.5">
               Thí sinh: <span className="font-semibold text-foreground">{candidateToReject?.full_name || <EmptyFieldBadge />}</span>
               {" • CCCD: "}{candidateToReject?.latest_document?.doc_number ? maskDocumentNumber(candidateToReject.latest_document.doc_number) : <EmptyFieldBadge />}
               {rejectMode === "reject" && (
                 <span className="mt-1 block">
-                  Thí sinh <strong>vẫn được đăng ký thi</strong>; hệ thống gửi yêu cầu bổ sung và mở lại khi thí sinh nộp giấy tờ mới (không khóa vĩnh viễn).
+                  Thí sinh <strong>vẫn được đăng ký thi</strong>; hệ thống gửi yêu cầu bổ sung và tự động chuyển về chờ duyệt khi thí sinh nộp giấy tờ mới (không khóa vĩnh viễn).
                 </span>
               )}
             </DialogDescription>
@@ -1845,22 +1821,15 @@ export default function QuanLyHoSoDangKyPage() {
                   Lý do thường gặp (Nhấp để chọn nhanh):
                 </Label>
                 <div className="flex flex-wrap gap-1.5">
-                  {(rejectMode === "reopen-review"
-                    ? [
-                        "Mở lại xét duyệt hồ sơ sau khi rà soát bổ sung thông tin thí sinh",
-                        "Thí sinh đã giải trình hợp lệ, chuyển về trạng thái chờ duyệt để thẩm định lại",
-                        "Phát hiện nhầm lẫn khi từ chối, mở lại xét duyệt giấy tờ tùy thân",
-                      ]
-                    : [
-                        "Ảnh CCCD bị mờ, không đọc được thông tin",
-                        "Thông tin họ tên/ngày sinh không khớp với CCCD",
-                        "Ảnh chân dung không đúng quy cách 3x4",
-                        "Giấy tờ tùy thân đã hết hạn sử dụng",
-                        ...(rejectMode === "revoke"
-                          ? ["Thu hồi phê duyệt để thí sinh chụp lại ảnh giấy tờ rõ nét hơn"]
-                          : []),
-                      ]
-                  ).map((reason) => (
+                  {[
+                    "Ảnh CCCD bị mờ, không đọc được thông tin",
+                    "Thông tin họ tên/ngày sinh không khớp với CCCD",
+                    "Ảnh chân dung không đúng quy cách 3x4",
+                    "Giấy tờ tùy thân đã hết hạn sử dụng",
+                    ...(rejectMode === "revoke"
+                      ? ["Thu hồi phê duyệt để thí sinh chụp lại ảnh giấy tờ rõ nét hơn"]
+                      : []),
+                  ].map((reason) => (
                     <button
                       key={reason}
                       type="button"
@@ -1881,11 +1850,7 @@ export default function QuanLyHoSoDangKyPage() {
                   id="reason-input"
                   rows={3}
                   {...registerReject("reason")}
-                  placeholder={
-                    rejectMode === "reopen-review"
-                      ? "Nhập lý do mở lại xét duyệt để lưu vào nhật ký hệ thống..."
-                      : "Nhập lý do cụ thể để thí sinh biết cần bổ sung hoặc chụp lại giấy tờ..."
-                  }
+                  placeholder="Nhập lý do cụ thể để thí sinh biết cần bổ sung hoặc chụp lại giấy tờ..."
                   className="text-xs rounded-xl"
                 />
                 {rejectErrors.reason && (
@@ -1894,9 +1859,7 @@ export default function QuanLyHoSoDangKyPage() {
                   </p>
                 )}
                 <p className="text-[11px] text-muted-foreground">
-                  {rejectMode === "reopen-review"
-                    ? "Hồ sơ sẽ chuyển về trạng thái 'Chờ duyệt' để quản trị viên thẩm định lại."
-                    : "Thông báo này sẽ được gửi trực tiếp đến hộp thư và tài khoản của thí sinh."}
+                  Thông báo này sẽ được gửi trực tiếp đến hộp thư và tài khoản của thí sinh.
                 </p>
               </div>
             </div>
@@ -1918,20 +1881,13 @@ export default function QuanLyHoSoDangKyPage() {
                 className={`rounded-full cursor-pointer text-xs h-9 w-full sm:w-auto font-medium ${
                   rejectMode === "revoke"
                     ? "bg-amber-600 text-white hover:bg-amber-700"
-                    : rejectMode === "reopen-review"
-                      ? "bg-blue-600 text-white hover:bg-blue-700"
-                      : "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    : "bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 }`}
               >
                 {rejectMode === "revoke" ? (
                   <>
                     <Undo2Icon className="size-3.5 mr-1.5" />
                     Xác nhận thu hồi
-                  </>
-                ) : rejectMode === "reopen-review" ? (
-                  <>
-                    <RotateCcwIcon className="size-3.5 mr-1.5" />
-                    Xác nhận mở lại xét duyệt
                   </>
                 ) : (
                   <>

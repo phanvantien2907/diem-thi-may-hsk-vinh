@@ -12,7 +12,6 @@ import {
   FileTextIcon,
   Image as ImageIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   ShieldCheckIcon,
   LockIcon,
 } from "lucide-react";
@@ -91,7 +90,6 @@ export interface CandidateDetailDialogProps {
   onOpenChange: (open: boolean) => void;
   onApprove: (c: AdminCandidateResponseDTO) => void;
   onReject: (c: AdminCandidateResponseDTO) => void;
-  onReopenReview?: (c: AdminCandidateResponseDTO) => void;
   onRevoke?: (c: AdminCandidateResponseDTO) => void;
   onPreviewImage: (url: string) => void;
 }
@@ -102,7 +100,6 @@ export function CandidateDetailDialog({
   onOpenChange,
   onApprove,
   onReject,
-  onReopenReview,
   onRevoke,
   onPreviewImage,
 }: CandidateDetailDialogProps) {
@@ -795,17 +792,10 @@ export function CandidateDetailDialog({
               </Button>
             )}
 
-            {docStatus === "rejected" && onReopenReview && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => onReopenReview(freshCandidate)}
-                className="rounded-full cursor-pointer text-xs h-9 text-amber-600 border-amber-300 dark:text-amber-400 dark:border-amber-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 w-full sm:w-auto font-medium"
-              >
-                <RotateCcwIcon className="size-3.5 mr-1" />
-                Mở lại xét duyệt
-              </Button>
+            {docStatus === "rejected" && (
+              <span className="text-xs text-muted-foreground italic px-1">
+                Đang chờ thí sinh chỉnh sửa và gửi lại hồ sơ
+              </span>
             )}
           </div>
         </DialogFooter>
