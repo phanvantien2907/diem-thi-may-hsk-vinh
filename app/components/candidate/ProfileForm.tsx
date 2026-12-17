@@ -43,7 +43,7 @@ import { isUnder14OnDate } from "~/lib/age-policy";
 interface ProfileFormProps {
   /** Dữ liệu hồ sơ hiện có (null = chưa có hồ sơ, cần tạo mới) */
   profile: CandidateResponseDTO | null;
-  /** Số CMND/CCCD mặc định (nếu đã có hoặc vừa quét OCR) */
+  /** Số CCCD / Căn cước mặc định (nếu đã có hoặc vừa quét OCR) */
   defaultCccd?: string;
   /** Họ tên lấy từ thông tin đăng nhập/tài khoản (fallback khi profile chưa có) */
   defaultFullName?: string;
@@ -504,7 +504,7 @@ export const ProfileForm = React.memo(function ProfileForm({
                 <Label htmlFor="cccd">
                   {isUnder14Profile
                     ? "Số định danh cá nhân (12 số trên Giấy khai sinh)"
-                    : "Số CMND (9 số) / CCCD (12 số)"}{" "}
+                    : "Số CCCD / Căn cước (12 số)"}{" "}
                   <span className="text-destructive">*</span>
                 </Label>
                 <Input
@@ -514,7 +514,7 @@ export const ProfileForm = React.memo(function ProfileForm({
                   placeholder={
                     isUnder14Profile
                       ? "VD: 040214001234 (12 số trên Giấy khai sinh)"
-                      : "VD: 187654321 hoặc 038099012345"
+                      : "VD: 038099012345 (12 chữ số)"
                   }
                   aria-invalid={!!errors.cccd}
                   {...register("cccd")}

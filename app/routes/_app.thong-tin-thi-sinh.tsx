@@ -320,9 +320,12 @@ function CandidateFormsWrapper({
       // ── Unified Guest-First Submission: Tạo tài khoản + Tạo hồ sơ cùng lúc ──
       if (!currentToken) {
         const cccdToRegister = (data.cccd || scannedCccd || "").trim();
-        if (!/^(\d{9}|\d{12})$/.test(cccdToRegister)) {
+        if (/^\d{9}$/.test(cccdToRegister)) {
+          throw new Error("Giấy tờ này không còn hiệu lực.");
+        }
+        if (!/^\d{12}$/.test(cccdToRegister)) {
           throw new Error(
-            "Vui lòng quét thẻ hoặc nhập Số CMND (9 số) / CCCD (12 số) hợp lệ để tạo hồ sơ."
+            "Vui lòng quét thẻ hoặc nhập Số CCCD / Căn cước (12 số) hợp lệ để tạo hồ sơ."
           );
         }
         if (!data.phone || !data.email || !data.password) {

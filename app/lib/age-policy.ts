@@ -1,11 +1,13 @@
 /**
  * Quy tắc tính tuổi & Người giám hộ theo Điều 19 Luật Căn cước 2023 (hiệu lực 01/07/2024):
- * - Từ đủ 14 tuổi trở lên: Bắt buộc dùng CCCD/CMND hoặc Hộ chiếu.
+ * - Từ đủ 14 tuổi trở lên: Bắt buộc dùng CCCD / Căn cước (12 số) hoặc Hộ chiếu.
  * - Dưới 14 tuổi chưa có thẻ CCCD: Được dùng Giấy khai sinh (`birth_certificate`)
  *   kèm bắt buộc thông tin & ảnh 2 mặt CCCD của Người giám hộ.
+ * - CMND cũ (9 số & 12 số) đã hết giá trị sử dụng từ 01/01/2025.
  */
 
 export const IDENTITY_LAW_AGE_THRESHOLD = 14;
+export const MSG_DOCUMENT_EXPIRED = "Giấy tờ này không còn hiệu lực.";
 
 export type GuardianRelationshipValue = "father" | "mother" | "legal_guardian";
 
@@ -92,25 +94,30 @@ export function extractBirthYearFromCCCD12(cccd?: string | null): number | null 
 }
 
 /**
- * Kiểm tra điều kiện Người giám hộ đủ 18 tuổi từ số CCCD 12 số hoặc CMND 9 số:
- * - Không phải đúng 9 hoặc 12 chữ số (chặn 10, 11 số) -> invalid
+ * Kiểm tra điều kiện Người giám hộ đủ 18 tuổi từ số CCCD / Căn cước 12 chữ số:
+ * - CMND 9 số -> từ chối với thông báo "Giấy tờ này không còn hiệu lực." (hết hiệu lực từ 01/01/2025)
+ * - Không phải đúng 12 chữ số -> invalid
  * - CCCD 12 số có (refYear - birthYear) < 18 -> invalid (chắc chắn chưa đủ 18 tuổi)
- * - CCCD 12 số có (refYear - birthYear) == 18 hoặc CMND 9 số -> valid nhưng cần Admin đối chiếu ngày sinh trên ảnh
+ * - CCCD 12 số có (refYear - birthYear) == 18 -> valid nhưng cần Admin đối chiếu ngày sinh trên ảnh
  */
 export function checkGuardianAgeFromID(
   idNumber?: string | null,
   refDate: Date | string = new Date()
 ): { valid: boolean; manualCheckRequired: boolean; message?: string } {
   const clean = (idNumber ?? "").trim();
-  if (!/^(\d{9}|\d{12})$/.test(clean)) {
+  if (/^\d{9}$/.test(clean)) {
     return {
       valid: false,
       manualCheckRequired: false,
-      message: "Số CCCD/CMND Người giám hộ phải gồm đúng 9 chữ số hoặc 12 chữ số",
+      message: MSG_DOCUMENT_EXPIRED,
     };
   }
-  if (clean.length === 9) {
-    return { valid: true, manualCheckRequired: true };
+  if (!/^\d{12}$/.test(clean)) {
+    return {
+      valid: false,
+      manualCheckRequired: false,
+      message: "Số CCCD / Căn cước Người giám hộ phải gồm đúng 12 chữ số",
+    };
   }
   const birthYear = extractBirthYearFromCCCD12(clean);
   if (birthYear === null) {

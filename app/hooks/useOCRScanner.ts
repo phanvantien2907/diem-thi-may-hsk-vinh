@@ -5,8 +5,25 @@ import { ensureImageFilename } from "../lib/imageFile.ts";
 export type OCRStatus = "IDLE" | "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED";
 
 /**
+ * Error code 24: Legacy Vietnam CMND (9-digit & 12-digit) expired effective 01/01/2025
+ * under Vietnam Law on Identification 2023.
+ */
+export const OCR_ERROR_CODE_DOCUMENT_EXPIRED = 24;
+export const MSG_DOCUMENT_EXPIRED = "Giấy tờ này không còn hiệu lực.";
+export const MSG_DOCUMENT_EXPIRED_EN = "This document is no longer valid.";
+
+function parseOCRErrorCode(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const n = Number(raw.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
  * Purely textual OCR result payload (Zero Biometrics / No Face Matching).
- * Supports both legacy 9-digit CMND and modern 12-digit CCCD.
+ * Supports modern 12-digit CCCD and 2024 Căn cước cards.
  */
 export interface OCRAddressCandidate {
   id: number;
@@ -581,6 +598,7 @@ export interface OCRScannerSnapshot {
   progress: number;
   data: OCRResultData | null;
   error: string | null;
+  error_code: number | null;
   is_connected: boolean;
 }
 
@@ -592,7 +610,7 @@ export interface UseOCRScannerOptions {
   /** Fired immediately when `ocr_completed` arrives for the active `task_id` */
   onCompleted?: (data: OCRResultData, taskId: string) => void;
   /** Fired immediately when `ocr_failed` arrives for the active `task_id` */
-  onFailed?: (errorMessage: string, taskId: string) => void;
+  onFailed?: (errorMessage: string, taskId: string, errorCode?: number | null) => void;
   /** Custom fetch implementation for unit testing */
   fetchImpl?: typeof fetch;
   /** Custom WebSocket constructor for unit testing */
@@ -610,6 +628,7 @@ export class OCRScannerStore {
     progress: 0,
     data: null,
     error: null,
+    error_code: null,
     is_connected: false,
   };
 
@@ -732,7 +751,7 @@ export interface UploadOCROptions {
 }
 
 export class OCRUploadAbortedError extends Error {
-  constructor(message = "Đã hủy tải ảnh CMND/CCCD.") {
+  constructor(message = "Đã hủy tải ảnh CCCD / Căn cước.") {
     super(message);
     this.name = "OCRUploadAbortedError";
   }
@@ -762,7 +781,7 @@ function classifyOCRUploadHttpFailure(status: number, serverMessage?: string | n
   if (status >= 500) {
     return "Máy chủ quét giấy tờ đang bận hoặc bảo trì. Vui lòng thử lại sau.";
   }
-  return `Tải ảnh CMND/CCCD lên thất bại (HTTP ${status}).`;
+  return `Tải ảnh CCCD / Căn cước lên thất bại (HTTP ${status}).`;
 }
 
 /**
@@ -929,7 +948,7 @@ export function processOCRWebSocketFrame(
   store: OCRScannerStore,
   activeTaskId: string | null,
   onCompleted?: (data: OCRResultData, taskId: string) => void,
-  onFailed?: (errorMessage: string, taskId: string) => void
+  onFailed?: (errorMessage: string, taskId: string, errorCode?: number | null) => void
 ): boolean {
   try {
     const raw = JSON.parse(rawMessage);
@@ -990,21 +1009,28 @@ export function processOCRWebSocketFrame(
     }
 
     if (eventType === "ocr_failed") {
+      const errorCode = parseOCRErrorCode(
+        inner?.error_code ?? inner?.errorCode ?? raw?.error_code ?? raw?.errorCode
+      );
       const errMsg: string =
-        inner?.message ??
-        raw?.message ??
-        inner?.error ??
-        raw?.error ??
-        "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công.";
+        errorCode === OCR_ERROR_CODE_DOCUMENT_EXPIRED
+          ? MSG_DOCUMENT_EXPIRED
+          : inner?.message ??
+            raw?.message ??
+            inner?.error ??
+            raw?.error ??
+            "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công.";
       store.setState({
         task_id: resolvedTaskId || null,
         status: "FAILED",
         progress: 0,
+        data: null,
         error: errMsg,
+        error_code: errorCode,
       });
 
       if (onFailed) {
-        onFailed(errMsg, resolvedTaskId);
+        onFailed(errMsg, resolvedTaskId, errorCode);
       }
       return true;
     }
@@ -1030,7 +1056,7 @@ export interface PollOCRJobStatusParams {
   store: OCRScannerStore;
   isTaskActive?: (taskId: string) => boolean;
   onCompleted?: (data: OCRResultData, taskId: string) => void;
-  onFailed?: (errorMessage: string, taskId: string) => void;
+  onFailed?: (errorMessage: string, taskId: string, errorCode?: number | null) => void;
 }
 
 /**
@@ -1105,15 +1131,22 @@ export async function pollOCRJobStatusOnce({
     }
 
     if (payload.event === "ocr_failed" || payload.status === "FAILED") {
+      const errorCode = parseOCRErrorCode(
+        payload.error_code ?? payload.errorCode
+      );
       const errMsg =
-        payload.error || "Không thể trích xuất văn bản từ ảnh CMND/CCCD.";
+        errorCode === OCR_ERROR_CODE_DOCUMENT_EXPIRED
+          ? MSG_DOCUMENT_EXPIRED
+          : payload.error || "Không thể trích xuất văn bản từ ảnh CCCD / Căn cước.";
       store.setState({
         task_id: taskId,
         status: "FAILED",
         progress: 0,
+        data: null,
         error: errMsg,
+        error_code: errorCode,
       });
-      onFailed?.(errMsg, taskId);
+      onFailed?.(errMsg, taskId, errorCode);
       return "failed";
     }
 
@@ -1209,7 +1242,7 @@ export function useOCRScanner({
   );
 
   const handleTaskFailedOnce = useCallback(
-    (errMsg: string, taskId: string) => {
+    (errMsg: string, taskId: string, errorCode?: number | null) => {
       stopPolling();
       stopTimeout();
       stopReconnect();
@@ -1219,7 +1252,7 @@ export function useOCRScanner({
       if (taskId) {
         completedTaskIdsRef.current.add(taskId);
       }
-      onFailedRef.current?.(errMsg, taskId);
+      onFailedRef.current?.(errMsg, taskId, errorCode);
     },
     [stopPolling, stopReconnect, stopTimeout]
   );
@@ -1496,6 +1529,7 @@ export function useOCRScanner({
       progress: 0,
       data: null,
       error: null,
+      error_code: null,
     });
   }, [stopPolling, stopReconnect, stopTimeout, store]);
 

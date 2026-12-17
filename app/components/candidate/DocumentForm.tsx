@@ -72,6 +72,8 @@ import {
   matchProvinceByName,
   matchWardByName,
   splitVietnameseAddressClientFallback,
+  OCR_ERROR_CODE_DOCUMENT_EXPIRED,
+  MSG_DOCUMENT_EXPIRED,
   type OCRResultData,
 } from "~/hooks/useOCRScanner";
 import { mergeStandardWardsFallback } from "~/lib/constants/locations";
@@ -119,7 +121,7 @@ function formatDateForInput(isoDate: string | null | undefined): string {
 }
 
 const BASE_DOC_TYPE_OPTIONS = [
-  { value: "cccd", label: "Căn cước công dân / CMND" },
+  { value: "cccd", label: "Căn cước công dân / Căn cước" },
   { value: "passport", label: "Hộ chiếu" },
 ] as const;
 
@@ -129,7 +131,7 @@ const BIRTH_CERT_DOC_TYPE_OPTION = {
 } as const;
 
 const DOC_TYPE_LABEL_MAP: Record<string, string> = {
-  cccd: "Căn cước công dân / CMND",
+  cccd: "Căn cước công dân / Căn cước",
   passport: "Hộ chiếu",
   birth_certificate: "Giấy khai sinh / Số định danh (< 14 tuổi)",
 };
@@ -614,7 +616,7 @@ export const DocumentForm = React.memo(function DocumentForm({
       onOCRDataExtracted?.(ocrData);
       toast.add({
         type: "success",
-        title: "Đã tự động điền thông tin CMND/CCCD",
+        title: "Đã tự động điền thông tin CCCD / Căn cước",
         description: "Vui lòng kiểm tra lại các trường thông tin trước khi lưu.",
         timeout: 4000,
       });
@@ -669,6 +671,27 @@ export const DocumentForm = React.memo(function DocumentForm({
     [applyOCRAddressToFields, onOCRDataExtracted, setValue]
   );
 
+  const clearRejectedIdSlot = React.useCallback(
+    (fieldName: "front_image_url" | "back_image_url") => {
+      const oldPreview = previewUrlsRef.current[fieldName];
+      if (oldPreview && oldPreview.startsWith("blob:")) {
+        URL.revokeObjectURL(oldPreview);
+      }
+      setPreviewUrls((prev) => {
+        const next = { ...prev };
+        delete next[fieldName];
+        return next;
+      });
+      setPendingFiles((prev) => {
+        const next = { ...prev };
+        delete next[fieldName];
+        return next;
+      });
+      setValue(fieldName, "", { shouldValidate: true, shouldDirty: true });
+    },
+    [setValue]
+  );
+
   const {
     status: ocrStatus,
     progress: ocrProgress,
@@ -680,10 +703,20 @@ export const DocumentForm = React.memo(function DocumentForm({
     apiBaseUrl,
     token,
     onCompleted: handleOCRCompleted,
-    onFailed: (errMsg) => {
+    onFailed: (errMsg, _taskId, errorCode) => {
+      if (errorCode === OCR_ERROR_CODE_DOCUMENT_EXPIRED || errMsg === MSG_DOCUMENT_EXPIRED) {
+        clearRejectedIdSlot("front_image_url");
+        toast.add({
+          type: "error",
+          title: MSG_DOCUMENT_EXPIRED,
+          description:
+            "CMND cũ (9 số và 12 số) đã hết hiệu lực từ 01/01/2025. Vui lòng sử dụng thẻ CCCD / Căn cước (12 số) hoặc nhập thủ công.",
+        });
+        return;
+      }
       toast.add({
         type: "error",
-        title: "Quét tự động CMND/CCCD thất bại",
+        title: "Quét tự động CCCD / Căn cước thất bại",
         description: errMsg,
       });
     },
@@ -700,10 +733,20 @@ export const DocumentForm = React.memo(function DocumentForm({
     apiBaseUrl,
     token,
     onCompleted: handleBackOCRCompleted,
-    onFailed: (errMsg) => {
+    onFailed: (errMsg, _taskId, errorCode) => {
+      if (errorCode === OCR_ERROR_CODE_DOCUMENT_EXPIRED || errMsg === MSG_DOCUMENT_EXPIRED) {
+        clearRejectedIdSlot("back_image_url");
+        toast.add({
+          type: "error",
+          title: MSG_DOCUMENT_EXPIRED,
+          description:
+            "CMND cũ (9 số và 12 số) đã hết hiệu lực từ 01/01/2025. Vui lòng sử dụng thẻ CCCD / Căn cước (12 số).",
+        });
+        return;
+      }
       toast.add({
         type: "error",
-        title: "Quét mặt sau CMND/CCCD thất bại",
+        title: "Quét mặt sau CCCD / Căn cước thất bại",
         description: errMsg,
       });
     },

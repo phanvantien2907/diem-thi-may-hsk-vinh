@@ -63,13 +63,13 @@ const DIALOG_COPY: Record<
     ratioLabel: "3:4",
   },
   cccd_front: {
-    title: "Căn chỉnh ảnh mặt trước CCCD / CMND",
+    title: "Căn chỉnh ảnh mặt trước CCCD / Căn cước",
     description:
       "Kéo 4 góc trắng ôm sát cạnh thẻ, kéo bên trong để di chuyển tự do 2 chiều (trái–phải, lên–xuống) rồi nhấn Enter.",
     ratioLabel: "1.586:1",
   },
   cccd_back: {
-    title: "Căn chỉnh ảnh mặt sau CCCD / CMND",
+    title: "Căn chỉnh ảnh mặt sau CCCD / Căn cước",
     description:
       "Kéo 4 góc trắng ôm sát cạnh thẻ, kéo bên trong để di chuyển tự do 2 chiều (trái–phải, lên–xuống) rồi nhấn Enter.",
     ratioLabel: "1.586:1",

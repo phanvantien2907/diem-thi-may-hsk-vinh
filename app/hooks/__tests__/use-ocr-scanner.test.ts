@@ -5,6 +5,7 @@ import {
   OCRScannerStore,
   OCRUploadAbortedError,
   buildOCRWebSocketUrl,
+  getCachedOCRResultByTaskId,
   isOCRUploadAbortedError,
   normalizeOCRDateToISO,
   processOCRWebSocketFrame,
@@ -535,4 +536,44 @@ test("uploadOCRDocumentFile classifies AbortError and HTTP 413/429/503 accuratel
     () => uploadOCRDocumentFile("http://localhost:8080", file, "jwt", busyFetch, "front"),
     /Máy chủ quét giấy tờ đang bận/
   );
+});
+
+test("processOCRWebSocketFrame handles deprecated CMND error_code=24 without hydrating or caching", () => {
+  const store = new OCRScannerStore();
+  let completedCalled = false;
+  let failedArgs: { msg: string; taskId: string; code?: number | null } | null = null;
+
+  const handled = processOCRWebSocketFrame(
+    JSON.stringify({
+      event: "ocr_failed",
+      data: {
+        task_id: "task-cmnd-expired-01",
+        error_code: 24,
+        message: "Giấy tờ này không còn hiệu lực.",
+      },
+    }),
+    store,
+    "task-cmnd-expired-01",
+    () => {
+      completedCalled = true;
+    },
+    (msg, taskId, code) => {
+      failedArgs = { msg, taskId, code };
+    }
+  );
+
+  assert.equal(handled, true);
+  assert.equal(completedCalled, false);
+  assert.deepEqual(failedArgs, {
+    msg: "Giấy tờ này không còn hiệu lực.",
+    taskId: "task-cmnd-expired-01",
+    code: 24,
+  });
+
+  const snap = store.getSnapshot();
+  assert.equal(snap.status, "FAILED");
+  assert.equal(snap.data, null);
+  assert.equal(snap.error, "Giấy tờ này không còn hiệu lực.");
+  assert.equal(snap.error_code, 24);
+  assert.equal(getCachedOCRResultByTaskId("task-cmnd-expired-01"), null);
 });

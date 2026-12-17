@@ -7,7 +7,10 @@ import {
   extractBirthYearFromCCCD12,
   isUnder14OnDate,
 } from "../age-policy.ts";
-import { candidateDocumentSchema } from "../schemas/candidate.ts";
+import {
+  candidateDocumentSchema,
+  candidateProfileSchema,
+} from "../schemas/candidate.ts";
 
 test("calculateAgeOnDate and isUnder14OnDate handle 14th birthday boundary and leap day", () => {
   assert.equal(calculateAgeOnDate("2012-06-15", "2026-06-14"), 13);
@@ -126,7 +129,56 @@ test("extractBirthYearFromCCCD12 and checkGuardianAgeFromID enforce >=18 and bor
     manualCheckRequired: false,
   });
   assert.deepEqual(checkGuardianAgeFromID("187654321", "2026-12-15"), {
-    valid: true,
-    manualCheckRequired: true,
+    valid: false,
+    manualCheckRequired: false,
+    message: "Giấy tờ này không còn hiệu lực.",
   });
+});
+
+test("candidateProfileSchema and candidateDocumentSchema reject deprecated 9-digit CMND and accept 12-digit CCCD", () => {
+  const profile9 = candidateProfileSchema.safeParse({
+    cccd: "123456789",
+    full_name: "NGUYỄN VĂN A",
+    dob: "2000-01-01",
+    gender: "male",
+  });
+  assert.equal(profile9.success, false);
+  if (!profile9.success) {
+    assert.ok(
+      profile9.error.issues.some((i) => i.message === "Giấy tờ này không còn hiệu lực.")
+    );
+  }
+
+  const profile12 = candidateProfileSchema.safeParse({
+    cccd: "040200001234",
+    full_name: "NGUYỄN VĂN A",
+    dob: "2000-01-01",
+    gender: "male",
+  });
+  assert.equal(profile12.success, true);
+
+  const doc9 = candidateDocumentSchema.safeParse({
+    doc_type: "cccd",
+    doc_number: "123456789",
+    issue_date: "2020-05-01",
+    issue_place: "CA Nghệ An",
+    front_image_url: "https://cdn.example.com/front.jpg",
+    portrait_image_url: "https://cdn.example.com/portrait.jpg",
+  });
+  assert.equal(doc9.success, false);
+  if (!doc9.success) {
+    assert.ok(
+      doc9.error.issues.some((i) => i.message === "Giấy tờ này không còn hiệu lực.")
+    );
+  }
+
+  const doc12 = candidateDocumentSchema.safeParse({
+    doc_type: "cccd",
+    doc_number: "040200001234",
+    issue_date: "2021-05-01",
+    issue_place: "Cục Cảnh sát QLHC về TTXH",
+    front_image_url: "https://cdn.example.com/front.jpg",
+    portrait_image_url: "https://cdn.example.com/portrait.jpg",
+  });
+  assert.equal(doc12.success, true);
 });

@@ -7,16 +7,17 @@
  * Zod v4 API: dùng `error` thay vì `errorMap` / `invalid_type_error`
  */
 import { z } from "zod";
-import { checkGuardianAgeFromID } from "../age-policy.ts";
+import { checkGuardianAgeFromID, MSG_DOCUMENT_EXPIRED } from "../age-policy.ts";
 
 // ─── Profile Schema (POST /api/v1/me/candidate-profile & Unified Guest Registration) ─
 export const candidateProfileSchema = z.object({
   cccd: z
     .string()
     .trim()
-    .regex(
-      /^(\d{9}|\d{12})$/,
-      "Số CMND/CCCD phải gồm đúng 9 chữ số (CMND cũ) hoặc 12 chữ số (CCCD mới)"
+    .refine((v) => !v || !/^\d{9}$/.test(v), MSG_DOCUMENT_EXPIRED)
+    .refine(
+      (v) => !v || /^\d{12}$/.test(v),
+      "Số CCCD / Căn cước phải gồm đúng 12 chữ số"
     )
     .optional()
     .or(z.literal("")),
@@ -83,7 +84,7 @@ export type CandidateProfileFormValues = z.infer<typeof candidateProfileSchema>;
 export const guardianSchema = z.object({
   full_name: z.string().trim().max(150, "Họ tên người giám hộ không quá 150 ký tự").optional().or(z.literal("")),
   relationship: z.enum(["father", "mother", "legal_guardian"]).optional(),
-  id_number: z.string().trim().max(20, "Số CCCD/CMND không quá 20 ký tự").optional().or(z.literal("")),
+  id_number: z.string().trim().max(20, "Số CCCD / Căn cước không quá 20 ký tự").optional().or(z.literal("")),
   phone: z.string().trim().max(20, "Số điện thoại không quá 20 ký tự").optional().or(z.literal("")),
   email: z.string().trim().email("Email người giám hộ không hợp lệ").max(150).optional().or(z.literal("")),
   front_image_url: z.string().optional().or(z.literal("")),
@@ -138,13 +139,20 @@ export const candidateDocumentSchema = z
     guardian: guardianSchema.optional(),
   })
   .superRefine((val, ctx) => {
-    if (val.doc_type === "cccd" && !/^(\d{9}|\d{12})$/.test(val.doc_number)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["doc_number"],
-        message:
-          "Số CMND/CCCD phải gồm đúng 9 chữ số (CMND cũ) hoặc 12 chữ số (CCCD mới)",
-      });
+    if (val.doc_type === "cccd") {
+      if (/^\d{9}$/.test(val.doc_number)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["doc_number"],
+          message: MSG_DOCUMENT_EXPIRED,
+        });
+      } else if (!/^\d{12}$/.test(val.doc_number)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["doc_number"],
+          message: "Số CCCD / Căn cước phải gồm đúng 12 chữ số",
+        });
+      }
     }
     if (val.doc_type === "birth_certificate") {
       if (!/^\d{12}$/.test(val.doc_number)) {

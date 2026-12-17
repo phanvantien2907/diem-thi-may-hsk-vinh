@@ -642,7 +642,7 @@ export function CandidateDetailDialog({
                 <p>3. Ảnh chân dung 3×4 là ảnh của chính thí sinh dự thi.</p>
                 {freshCandidate.guardian?.age_manual_check_required && (
                   <p className="font-semibold text-amber-700 dark:text-amber-300">
-                    ⚠ Lưu ý tuổi Người giám hộ: Dùng CMND 9 số hoặc CCCD 12 số thuộc năm giáp ranh 18 tuổi — Admin bắt buộc đối chiếu ngày/tháng/năm sinh trên ảnh CCCD đảm bảo Người giám hộ đủ 18 tuổi.
+                    ⚠ Lưu ý tuổi Người giám hộ: CCCD 12 số thuộc năm giáp ranh 18 tuổi — Admin bắt buộc đối chiếu ngày/tháng/năm sinh trên ảnh CCCD đảm bảo Người giám hộ đủ 18 tuổi.
                   </p>
                 )}
               </div>
@@ -667,7 +667,7 @@ export function CandidateDetailDialog({
                       </div>
                     </div>
                     <div>
-                      <p className="text-muted-foreground text-xs font-medium">Số CCCD/CMND Giám hộ</p>
+                      <p className="text-muted-foreground text-xs font-medium">Số CCCD / Căn cước Giám hộ</p>
                       <div className="mt-0.5 font-mono font-bold text-foreground">
                         {renderFieldOrBadge(
                           isPiiUnlocked

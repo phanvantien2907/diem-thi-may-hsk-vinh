@@ -152,7 +152,7 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
         const msg =
           err instanceof Error
             ? err.message
-            : "Lỗi kết nối máy chủ khi tải ảnh CMND/CCCD.";
+            : "Lỗi kết nối máy chủ khi tải ảnh CCCD / Căn cước.";
         onError(msg);
       }
     },
@@ -242,7 +242,7 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
             <div className="relative aspect-[8560/5398] w-44 shrink-0 overflow-hidden rounded-lg border border-border bg-foreground/10">
               <img
                 src={previewUrl}
-                alt="Ảnh mặt trước CMND/CCCD"
+                alt="Ảnh mặt trước CCCD / Căn cước"
                 className="h-full w-full object-cover"
               />
               {!isScanning && !disabled && originalFile && (
@@ -294,7 +294,7 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
               <div className="flex items-center gap-1.5">
                 <Sparkles className="size-4 text-primary shrink-0" />
                 <p className="text-sm font-semibold text-foreground truncate">
-                  Quét tự động CMND (9 số) / CCCD (12 số)
+                  Quét tự động CCCD / Căn cước (12 số)
                 </p>
               </div>
               <span
@@ -347,7 +347,7 @@ export const IdUploadDropzone = React.memo(function IdUploadDropzone({
                 </p>
               ) : (
                 <p className="text-xs text-muted-foreground/80">
-                  Kéo thả ảnh mặt trước CMND/CCCD vào đây hoặc nhấn để chọn tệp từ máy tính
+                  Kéo thả ảnh mặt trước CCCD / Căn cước vào đây hoặc nhấn để chọn tệp từ máy tính
                 </p>
               )}
             </div>
