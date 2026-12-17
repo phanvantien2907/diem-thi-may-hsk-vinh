@@ -11,8 +11,11 @@ import type {
   Ward,
   ValidatePortraitResponseDTO,
 } from "~/types/candidate";
-import type { CandidateProfileFormValues } from "~/lib/schemas/candidate";
-import type { CandidateDocumentFormValues } from "~/lib/schemas/candidate";
+import {
+  candidateProfileSchema,
+  type CandidateProfileFormValues,
+  type CandidateDocumentFormValues,
+} from "~/lib/schemas/candidate";
 
 import { ProfileForm } from "~/components/candidate/ProfileForm";
 import { DocumentForm } from "~/components/candidate/DocumentForm";
@@ -492,18 +495,167 @@ function CandidateFormsWrapper({
    * Backend yêu cầu hồ sơ phải tồn tại trước khi lưu giấy tờ đính kèm
    * (POST /me/candidate-profile/documents trả 404 "chưa có hồ sơ thí sinh").
    */
-  async function ensureCandidateProfileExists(): Promise<void> {
+  /**
+   * Luồng lưu thống nhất Mục 1 trước khi upload/lưu Mục 2:
+   * 1. Validate dữ liệu Mục 1 (Họ tên, Ngày sinh, Giới tính, Số năm học tiếng Trung...).
+   * 2. Nếu chưa đăng nhập (Guest): tự động đăng ký + đăng nhập + tạo hồ sơ thí sinh.
+   * 3. Nếu đã đăng nhập: tạo mới hoặc cập nhật (PATCH) thông tin cá nhân Mục 1.
+   * Trả về JWT token hợp lệ để DocumentForm tải ảnh lên Cloudinary và lưu giấy tờ.
+   */
+  async function handleEnsureAuthAndProfile(): Promise<string> {
+    if (isAdminPreview) {
+      throw new Error("Chế độ xem trước dành cho Quản trị viên — thao tác lưu bị khóa.");
+    }
+
+    const draft = profileDraftRef.current;
+    if (!draft) {
+      throw new Error("Vui lòng điền đầy đủ thông tin cá nhân ở Mục 1 trước khi lưu.");
+    }
+
+    const parsed = candidateProfileSchema.safeParse(draft);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      throw new Error(
+        firstIssue?.message ||
+          "Vui lòng kiểm tra lại các trường bắt buộc ở Mục 1 (Thông tin cá nhân)."
+      );
+    }
+
+    const data = parsed.data;
+    let currentToken = activeToken;
+
+    // Guest-First: đăng ký tài khoản + đăng nhập lấy JWT
+    if (!currentToken) {
+      const cccdToRegister = (data.cccd || scannedCccd || "").trim();
+      if (!/^(\d{9}|\d{12})$/.test(cccdToRegister)) {
+        throw new Error(
+          "Vui lòng nhập Số định danh cá nhân / CCCD (12 số) hoặc CMND (9 số) hợp lệ ở Mục 1."
+        );
+      }
+      if (!data.phone || !data.email || !data.password) {
+        throw new Error(
+          "Vui lòng điền Số điện thoại, Email và Mật khẩu ở Mục 1 để khởi tạo tài khoản và hồ sơ."
+        );
+      }
+
+      const regRes = await fetch(`${apiBaseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cccd: cccdToRegister,
+          full_name: data.full_name,
+          phone: data.phone,
+          email: data.email,
+          password: data.password,
+        }),
+      });
+      const regPayload = (await regRes.json().catch(() => null)) as ApiErrorPayload | null;
+      if (!regRes.ok) {
+        throw new Error(
+          getApiErrorMessage(regPayload) ??
+            "Không thể đăng ký tài khoản. Vui lòng kiểm tra lại thông tin ở Mục 1."
+        );
+      }
+
+      const loginRes = await fetch(`${apiBaseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identifier: cccdToRegister,
+          password: data.password,
+        }),
+      });
+      const loginJson = (await loginRes.json().catch(() => null)) as {
+        data?: { access_token?: string };
+      } | null;
+
+      if (!loginRes.ok || !loginJson?.data?.access_token) {
+        throw new Error(
+          "Đăng ký tài khoản thành công nhưng không thể tự động đăng nhập. Vui lòng đăng nhập lại."
+        );
+      }
+      currentToken = loginJson.data.access_token;
+      setActiveToken(currentToken);
+      clearClientLoggedOut();
+      if (typeof window !== "undefined") {
+        window.document.cookie = `session=${currentToken}; Path=/; SameSite=Lax; Max-Age=86400`;
+        const guestBasicUser = {
+          username: cccdToRegister,
+          name: data.full_name,
+          full_name: data.full_name,
+          email: data.email,
+          cccd: cccdToRegister,
+          role: "Thí sinh",
+          rawRole: "candidate",
+        };
+        window.document.cookie = `user_info=${encodeURIComponent(JSON.stringify(guestBasicUser))}; Path=/; SameSite=Lax; Max-Age=86400`;
+      }
+    }
+
+    const isNewProfile = profile === null;
+    const profileBody: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (
+        key === "cccd" ||
+        key === "phone" ||
+        key === "email" ||
+        key === "password"
+      ) {
+        continue;
+      }
+      if (!isNewProfile && (key === "dob" || key === "gender")) {
+        continue;
+      }
+      if (
+        value === "" ||
+        value === undefined ||
+        (typeof value === "number" && Number.isNaN(value))
+      ) {
+        continue;
+      }
+      profileBody[key] = value;
+    }
+
+    const profRes = await fetch(`${apiBaseUrl}/api/v1/me/candidate-profile`, {
+      method: isNewProfile ? "POST" : "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${currentToken}`,
+      },
+      body: JSON.stringify(profileBody),
+    });
+    const profPayload = (await profRes.json().catch(() => null)) as
+      | ({ data?: CandidateResponseDTO } & ApiErrorPayload)
+      | null;
+
+    if (profRes.ok && profPayload?.data) {
+      setProfile(profPayload.data);
+      return currentToken;
+    }
+
+    // 409 khi tạo mới (đã tồn tại) hoặc khi PATCH (đã có đăng ký active): giữ nguyên profile hiện tại và tiếp tục lưu giấy tờ
+    if (profRes.status === 409) {
+      return currentToken;
+    }
+
+    throw new Error(
+      getApiErrorMessage(profPayload) ??
+        "Không thể lưu thông tin cá nhân ở Mục 1. Vui lòng kiểm tra lại."
+    );
+  }
+
+  async function ensureCandidateProfileExists(tokenToUse: string): Promise<void> {
     const draft = profileDraftRef.current;
     if (!draft || !draft.full_name?.trim() || !draft.dob || !draft.gender) {
       throw new Error(
-        "Chưa có hồ sơ thí sinh. Vui lòng hoàn tất Mục 1 (Họ tên, Ngày sinh, Giới tính) và bấm \"Tạo hồ sơ\" trước khi lưu giấy tờ."
+        "Chưa có hồ sơ thí sinh. Vui lòng hoàn tất Mục 1 (Họ tên, Ngày sinh, Giới tính) trước khi lưu."
       );
     }
     const res = await fetch(`${apiBaseUrl}/api/v1/me/candidate-profile`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${activeToken}`,
+        Authorization: `Bearer ${tokenToUse}`,
       },
       body: JSON.stringify({
         full_name: draft.full_name.trim(),
@@ -513,7 +665,8 @@ function CandidateFormsWrapper({
         ...(draft.ethnicity ? { ethnicity: draft.ethnicity } : {}),
         ...(draft.religion ? { religion: draft.religion } : {}),
         ...(draft.nationality ? { nationality: draft.nationality } : {}),
-        ...(draft.chinese_study_years != null
+        ...(draft.chinese_study_years != null &&
+        !Number.isNaN(draft.chinese_study_years)
           ? { chinese_study_years: draft.chinese_study_years }
           : {}),
       }),
@@ -521,7 +674,6 @@ function CandidateFormsWrapper({
     const payload = (await res.json().catch(() => null)) as
       | ({ data?: CandidateResponseDTO } & ApiErrorPayload)
       | null;
-    // 409 = hồ sơ đã tồn tại (state FE chưa kịp cập nhật): coi như thành công và cho retry.
     if (res.status === 409) return;
     if (!res.ok || !payload?.data) {
       throw new Error(
@@ -532,7 +684,10 @@ function CandidateFormsWrapper({
     setProfile(payload.data);
   }
 
-  async function handleDocumentSubmit(data: CandidateDocumentFormValues) {
+  async function handleDocumentSubmit(
+    data: CandidateDocumentFormValues,
+    overrideToken?: string
+  ) {
     if (isAdminPreview) {
       toast.add({
         type: "warning",
@@ -541,12 +696,13 @@ function CandidateFormsWrapper({
       });
       return;
     }
-    if (!activeToken) {
+    const effectiveToken = overrideToken || activeToken;
+    if (!effectiveToken) {
       toast.add({
         type: "warning",
-        title: "Vui lòng bấm 'Tạo hồ sơ' ở mục 1 trước",
+        title: "Thiếu thông tin tài khoản ở Mục 1",
         description:
-          "Bạn đã có thể quét tự động CMND/CCCD. Hãy bấm 'Tạo hồ sơ' ở mục 1 trước khi lưu tài liệu đính kèm.",
+          "Vui lòng điền đầy đủ thông tin cá nhân & tài khoản ở Mục 1 rồi bấm Lưu hồ sơ & giấy tờ.",
       });
       return;
     }
@@ -580,7 +736,7 @@ function CandidateFormsWrapper({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${activeToken}`,
+          Authorization: `Bearer ${effectiveToken}`,
         },
         body: JSON.stringify(body),
       });
@@ -593,12 +749,11 @@ function CandidateFormsWrapper({
     try {
       let { res: response, json: payload } = await postDocuments();
 
-      // Thí sinh đã có JWT nhưng chưa tạo hồ sơ (vd: mới đăng ký tài khoản):
-      // tự tạo hồ sơ từ dữ liệu Mục 1 rồi gửi lại giấy tờ đúng 1 lần.
+      // Thí sinh đã có JWT nhưng chưa tạo hồ sơ: tự tạo hồ sơ từ dữ liệu Mục 1 rồi gửi lại giấy tờ đúng 1 lần.
       if (!response.ok && !profile) {
         const firstError = getApiErrorMessage(payload) ?? "";
         if (/chưa có hồ sơ thí sinh/i.test(firstError)) {
-          await ensureCandidateProfileExists();
+          await ensureCandidateProfileExists(effectiveToken);
           ({ res: response, json: payload } = await postDocuments());
         }
       }
@@ -619,7 +774,7 @@ function CandidateFormsWrapper({
       // Xóa cache cá nhân trên Redis để đồng bộ ngay lập tức (Section 3.14 API documentation)
       fetch(`${apiBaseUrl}/api/v1/me/candidate-profile/clear-cache`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${activeToken}` },
+        headers: { Authorization: `Bearer ${effectiveToken}` },
       }).catch(() => null);
 
       if (revalidator.state === "idle") {
@@ -639,13 +794,11 @@ function CandidateFormsWrapper({
             "Ảnh không đáp ứng yêu cầu. Vui lòng tải lại ảnh khác.",
         });
       } else {
-        // `verified` và `pending` (Vision không khả dụng) đều là lưu thành công:
-        // không thông báo "chờ quản trị viên duyệt" cho thí sinh.
         toast.add({
           type: "success",
-          title: "Cập nhật giấy tờ thành công!",
+          title: "Lưu hồ sơ & giấy tờ thành công!",
           description:
-            "Thông tin giấy tờ và ảnh chân dung của bạn đã được lưu.",
+            "Thông tin cá nhân, giấy tờ tùy thân và ảnh chân dung của bạn đã được lưu.",
         });
       }
     } catch (error) {
@@ -795,6 +948,7 @@ function CandidateFormsWrapper({
         initialWards={resolvedWards}
         token={activeToken ?? ""}
         apiBaseUrl={apiBaseUrl}
+        onEnsureAuthAndProfile={handleEnsureAuthAndProfile}
         onSubmit={handleDocumentSubmit}
         onValidatePortrait={handleValidatePortrait}
         onOCRDataExtracted={dispatchOCRAutoFill}

@@ -56,16 +56,6 @@ const NAV_ITEMS = [
     icon: BookOpenCheckIcon,
   },
   {
-    label: "Tra cứu kết quả",
-    href: "/ket-qua-thi",
-    icon: SearchIcon,
-  },
-  {
-    label: "Vận chuyển chứng chỉ",
-    href: "/van-chuyen-chung-chi",
-    icon: PackageIcon,
-  },
-  {
     label: "Tài khoản của tôi",
     href: "/tai-khoan-cua-toi",
     icon: UserCircleIcon,
@@ -217,7 +207,7 @@ export function AppSidebar({ user, candidateStatus }: AppSidebarProps) {
                       }
                       className={cn(
                         isRegistrationBlocked &&
-                          "text-destructive hover:text-destructive hover:bg-destructive/10"
+                        "text-destructive hover:text-destructive hover:bg-destructive/10"
                       )}
                     >
                       {isRegistrationBlocked ? (

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Save, Users } from "lucide-react";
+import { Users } from "lucide-react";
 
 import {
   candidateProfileSchema,
@@ -9,7 +9,6 @@ import {
 } from "~/lib/schemas/candidate";
 import type { CandidateResponseDTO } from "~/types/candidate";
 
-import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import {
@@ -28,6 +27,12 @@ import {
 } from "~/components/ui/select";
 import { FormCombobox } from "~/components/ui/form-combobox";
 import { ETHNICITIES } from "~/lib/constants/ethnicities";
+import {
+  CHINESE_STUDY_DURATION_LABEL_MAP,
+  CHINESE_STUDY_DURATION_OPTIONS,
+  normalizeChineseStudyYearsToOptionValue,
+  parseChineseStudyOptionValue,
+} from "~/lib/constants/chinese-study-duration";
 import {
   sanitizeOCREthnicity,
   sanitizeOCRReligion,
@@ -104,7 +109,7 @@ export const ProfileForm = React.memo(function ProfileForm({
     watch,
     getValues,
     reset,
-    formState: { errors, isSubmitting },
+    formState: { errors },
   } = useForm<CandidateProfileFormValues>({
     resolver: zodResolver(candidateProfileSchema),
     defaultValues: {
@@ -448,15 +453,41 @@ export const ProfileForm = React.memo(function ProfileForm({
 
             {/* Số năm học tiếng Trung */}
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="chinese_study_years">
-                Số năm học tiếng Trung
-              </Label>
-              <Input
-                id="chinese_study_years"
-                type="number"
-                min={0}
-                placeholder="0"
-                {...register("chinese_study_years", { valueAsNumber: true })}
+              <Label>Số năm học tiếng Trung</Label>
+              <Controller
+                name="chinese_study_years"
+                control={control}
+                render={({ field }) => (
+                  <Select
+                    value={normalizeChineseStudyYearsToOptionValue(field.value)}
+                    onValueChange={(val) =>
+                      field.onChange(parseChineseStudyOptionValue(val))
+                    }
+                    items={CHINESE_STUDY_DURATION_OPTIONS}
+                    disabled={disabled}
+                  >
+                    <SelectTrigger
+                      className="w-full cursor-pointer"
+                      aria-invalid={!!errors.chinese_study_years}
+                    >
+                      <SelectValue placeholder="Chọn thời gian học">
+                        {(val) =>
+                          val
+                            ? CHINESE_STUDY_DURATION_LABEL_MAP[String(val)] ??
+                            String(val)
+                            : "Chọn thời gian học"
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CHINESE_STUDY_DURATION_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               />
               {errors.chinese_study_years && (
                 <p className="text-xs text-destructive">
@@ -542,27 +573,6 @@ export const ProfileForm = React.memo(function ProfileForm({
               </div>
             </div>
           )}
-
-          {/* Submit button */}
-          <div className="mt-6 flex justify-end">
-            <Button
-              type="submit"
-              size="lg"
-              disabled={isSubmitting || disabled}
-              className="rounded-full cursor-pointer"
-            >
-              {isSubmitting ? (
-                <Loader2
-                  className="animate-spin"
-                  data-icon="inline-start"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Save data-icon="inline-start" aria-hidden="true" />
-              )}
-              {disabled ? "Lưu thông tin (Chỉ xem)" : isNew ? "Tạo hồ sơ" : "Lưu thông tin"}
-            </Button>
-          </div>
         </form>
       </CardContent>
     </Card>

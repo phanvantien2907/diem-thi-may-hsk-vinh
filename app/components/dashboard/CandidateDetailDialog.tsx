@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useFetcher } from "react-router";
+import { formatChineseStudyYearsLabel } from "~/lib/constants/chinese-study-duration";
 import {
   UsersRoundIcon,
   CheckCircle2Icon,
@@ -442,8 +443,12 @@ export function CandidateDetailDialog({
               <div className="min-w-0">
                 <p className="text-muted-foreground text-[11px] font-medium">Kinh nghiệm học tiếng Trung</p>
                 <div className="mt-0.5 font-semibold text-foreground">
-                  {freshCandidate.chinese_study_years != null ? (
-                    `${freshCandidate.chinese_study_years} năm`
+                  {formatChineseStudyYearsLabel(
+                    freshCandidate.chinese_study_years
+                  ) ? (
+                    formatChineseStudyYearsLabel(
+                      freshCandidate.chinese_study_years
+                    )
                   ) : (
                     <EmptyFieldBadge />
                   )}

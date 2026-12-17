@@ -94,8 +94,10 @@ interface DocumentFormProps {
   token: string;
   /** API base URL */
   apiBaseUrl: string;
+  /** Callback lưu/tạo tài khoản + hồ sơ Mục 1 trước khi upload ảnh và lưu Mục 2; trả về JWT hợp lệ */
+  onEnsureAuthAndProfile?: () => Promise<string>;
   /** Callback khi submit form thành công */
-  onSubmit: (data: CandidateDocumentFormValues) => Promise<void>;
+  onSubmit: (data: CandidateDocumentFormValues, overrideToken?: string) => Promise<void>;
   /** Callback kiểm tra tính hợp lệ của ảnh chân dung (Pre-validation API 3.7) */
   onValidatePortrait?: (portraitUrl: string) => Promise<ValidatePortraitResponseDTO>;
   /** Callback đồng bộ dữ liệu OCR (Họ tên, Ngày sinh) sang ProfileForm mà không re-render toàn trang */
@@ -139,6 +141,7 @@ export const DocumentForm = React.memo(function DocumentForm({
   initialWards,
   token,
   apiBaseUrl,
+  onEnsureAuthAndProfile,
   onSubmit,
   onValidatePortrait,
   onOCRDataExtracted,
@@ -1226,6 +1229,13 @@ export const DocumentForm = React.memo(function DocumentForm({
     setIsSaving(true);
 
     try {
+      // 0. Đồng bộ lưu/tạo Mục 1 (Thông tin cá nhân + tài khoản nếu Khách) trước khi tải ảnh Cloudinary
+      let effectiveToken = token;
+      if (onEnsureAuthAndProfile) {
+        setSubmitStage("Đang lưu thông tin cá nhân...");
+        effectiveToken = await onEnsureAuthAndProfile();
+      }
+
       // 1. Kiểm tra xem có file nào đang chờ tải lên Cloudinary không
       const hasFilesToUpload = Boolean(
         pendingFiles.portrait_image_url ||
@@ -1241,7 +1251,7 @@ export const DocumentForm = React.memo(function DocumentForm({
         setSubmitStage("Đang khởi tạo kết nối lưu trữ ảnh...");
         const response = await fetch(
           `${apiBaseUrl}/api/v1/me/candidate-profile/upload-signature`,
-          { headers: { Authorization: `Bearer ${token}` } }
+          { headers: { Authorization: `Bearer ${effectiveToken}` } }
         );
         if (!response.ok) throw new Error("Không thể lấy chữ ký upload lên máy chủ.");
         const result = (await response.json()) as { data: CloudinarySignatureDTO };
@@ -1367,7 +1377,7 @@ export const DocumentForm = React.memo(function DocumentForm({
 
       // 5. Gửi dữ liệu giấy tờ lên Backend (POST /api/v1/me/candidate-profile/documents)
       setSubmitStage("Đang lưu thông tin giấy tờ tùy thân...");
-      await onSubmit(finalData);
+      await onSubmit(finalData, effectiveToken);
 
       // Thu dọn pending files và blob URLs sau khi lưu thành công
       Object.values(previewUrlsRef.current).forEach((url) => {
@@ -1413,7 +1423,7 @@ export const DocumentForm = React.memo(function DocumentForm({
       <CardHeader>
         <CardTitle>2. Giấy tờ tùy thân</CardTitle>
         <CardDescription>
-          Tải lên ảnh CCCD/Hộ chiếu và ảnh chân dung 3×4 cm để hoàn thiện hồ sơ đăng ký thi HSK.
+          Tải lên ảnh CCCD và ảnh chân dung 3×4 cm để hoàn thiện hồ sơ đăng ký thi HSK.
         </CardDescription>
       </CardHeader>
 
@@ -2116,7 +2126,7 @@ export const DocumentForm = React.memo(function DocumentForm({
               ) : (
                 <Save data-icon="inline-start" aria-hidden="true" />
               )}
-              {submitStage || "Lưu giấy tờ"}
+              {submitStage || "Lưu hồ sơ"}
             </Button>
           </div>
         </form>
